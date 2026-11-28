@@ -1,0 +1,15 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic-settings>=2.4
+google-genai>=1.20
+chromadb>=1.0
+rank-bm25>=0.2.2
+tree-sitter-language-pack>=0.7
+openai>=1.50
+fastembed>=0.5
+sqlglot>=25.0
+coverage>=7.0
+pytest-timeout>=2.0
+pytest>=8.0
+httpx>=0.27

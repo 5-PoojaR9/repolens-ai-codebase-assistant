@@ -1,0 +1,476 @@
+"""FastAPI entry point for RepoLens."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.config import settings
+from app.services.agent import run_chat
+from app.services.analysis import AnalysisManager
+from app.services.auth import SESSION_SECONDS, AuthError, UserStore
+from app.services.sqlschema import SchemaManager, validate_sql
+from app.services.sync import sync_repo
+from app.services.testrunner import ExecutionDisabled, TestRunner
+from app.services.indexer import IndexManager
+from app.services.llm import (
+    LLMConfigError, Message, active_models, chat_configured, describe_error, get_provider,
+)
+from app.services.repo_store import RepoError, now_iso, store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("repolens")
+
+app = FastAPI(title="RepoLens", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware, allow_origins=settings.cors_origins,
+    allow_methods=["*"], allow_headers=["*"],
+)
+indexes = IndexManager(store)
+analysis = AnalysisManager(store)
+runner = TestRunner(store)
+schemas = SchemaManager(store)
+users = UserStore(settings.data_dir / "app.db")
+
+
+# ------------------------------------------------------------------ schemas
+class GithubRequest(BaseModel):
+    url: str
+    branch: str | None = None
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=50_000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessage] = Field(min_length=1, max_length=40)
+    mode: Literal["ask", "explain", "bugs", "docs", "tests", "sql"] = "ask"
+
+
+# ------------------------------------------------------------------ helpers
+def _provider():
+    try:
+        return get_provider()
+    except LLMConfigError as e:
+        raise HTTPException(503, str(e)) from e
+
+
+SESSION_COOKIE = "repolens_session"
+
+
+def current_user(request: Request) -> dict:
+    """The logged-in user (from the session cookie), or 401 so the frontend shows the login page."""
+    user = users.user_for_token(request.cookies.get(SESSION_COOKIE))
+    if user is None:
+        raise HTTPException(401, "Please log in.")
+    return user
+
+
+def _meta_or_404(repo_id: str, user: dict) -> dict:
+    """The repository, if it exists AND belongs to this user. Someone else's repository gets the
+    same 404 as a missing one, so its existence is not revealed."""
+    try:
+        meta = store.get(repo_id)
+    except RepoError:
+        meta = None
+    if meta is None or meta.get("owner_id") != user["id"]:
+        raise HTTPException(404, "Repository not found")
+    return meta
+
+
+def _delete_repo_data(repo_id: str) -> None:
+    indexes.delete(repo_id)
+    store.delete(repo_id)
+
+
+def _ingest(repo_id: str, fetch) -> None:
+    """Background pipeline: fetch source -> chunk -> embed -> ready."""
+    def progress(pct: int, msg: str) -> None:
+        store.update(repo_id, progress=pct, message=msg)
+
+    try:
+        provider = get_provider()
+        store.update(repo_id, status="fetching", progress=1, message="Fetching source", error=None)
+        commit = fetch()
+        # `fetched` lets an interrupted run resume from indexing instead of re-downloading.
+        store.update(repo_id, status="indexing", progress=5, message="Parsing files",
+                     commit=commit, fetched=True)
+        stats = indexes.build(repo_id, provider, progress)
+        store.update(repo_id, status="ready", progress=100, message="Ready", **stats)
+        log.info("Indexed %s: %s", repo_id, stats)
+    except Exception as e:
+        log.exception("Ingestion failed for %s", repo_id)
+        store.update(repo_id, status="error", message="Failed", error=str(e)[:1000])
+
+
+def _start(repo_id: str, fetch) -> None:
+    threading.Thread(target=_ingest, args=(repo_id, fetch), daemon=True).start()
+
+
+def _restart_ingestion(meta: dict) -> bool:
+    """Re-run ingestion for an interrupted or failed repo. Returns False if impossible."""
+    repo_id = meta["id"]
+    src = store.source_dir(repo_id)
+    if meta.get("fetched") and src.is_dir() and any(src.iterdir()):
+        _start(repo_id, lambda: meta.get("commit"))  # source is complete: index only
+        return True
+    if meta["source_type"] == "github":
+        def fetch():
+            store.clear_source(repo_id)  # remove any half-finished clone
+            return store.clone_github(repo_id, meta["source"], meta.get("branch"))
+
+        _start(repo_id, fetch)
+        return True
+    return False  # an interrupted ZIP upload no longer has its archive
+
+
+# Ingestion runs in background threads, so a server restart (e.g. --reload) interrupts it.
+# Resume anything unfinished instead of leaving it broken.
+for _meta in store.list():
+    if _meta["status"] not in ("ready", "error"):
+        if _restart_ingestion(_meta):
+            log.info("Resuming interrupted ingestion of %s (%s)", _meta["name"], _meta["id"])
+        else:
+            store.update(_meta["id"], status="error", message="Failed",
+                         error="Upload was interrupted by a server restart. Please upload the ZIP again.")
+    if _meta.get("allow_execution") and (_meta.get("test_env") or {}).get("status") == "creating":
+        threading.Thread(target=runner.setup, args=(_meta["id"],), daemon=True).start()
+
+
+# ------------------------------------------------------------------ routes
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "llm_configured": chat_configured(), **active_models()}
+
+
+# ---------------------------------------------------------------- accounts (CRUD)
+class RegisterRequest(BaseModel):
+    name: str = Field(max_length=200)
+    email: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+class UpdateAccountRequest(BaseModel):
+    current_password: str = Field(max_length=200)
+    name: str | None = Field(default=None, max_length=200)
+    email: str | None = Field(default=None, max_length=200)
+    new_password: str | None = Field(default=None, max_length=200)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(max_length=200)
+
+
+def _auth_error(e: AuthError) -> HTTPException:
+    return HTTPException(e.status, str(e))
+
+
+def _start_session(response: Response, user: dict) -> dict:
+    token = users.create_session(user["id"])
+    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                        samesite="lax", path="/")
+    return user
+
+
+@app.post("/api/auth/register", status_code=201)
+def register(req: RegisterRequest, response: Response):
+    """Create an account (the C in CRUD) and log in."""
+    first_account = users.count() == 0
+    try:
+        user = users.register(req.name, req.email, req.password)
+    except AuthError as e:
+        raise _auth_error(e) from e
+    if first_account:
+        # Repositories imported before accounts existed belong to the first account.
+        for meta in store.list():
+            if not meta.get("owner_id"):
+                store.update(meta["id"], owner_id=user["id"])
+    return _start_session(response, user)
+
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest, response: Response):
+    try:
+        user = users.authenticate(req.email, req.password)
+    except AuthError as e:
+        raise _auth_error(e) from e
+    return _start_session(response, user)
+
+
+@app.post("/api/auth/logout", status_code=204)
+def logout(request: Request, response: Response):
+    users.end_session(request.cookies.get(SESSION_COOKIE))
+    response.delete_cookie(SESSION_COOKIE, path="/")
+
+
+@app.get("/api/account")
+def read_account(user: dict = Depends(current_user)):
+    """Read: the logged-in user's own account."""
+    return user
+
+
+@app.patch("/api/account")
+def update_account(req: UpdateAccountRequest, request: Request, user: dict = Depends(current_user)):
+    """Update: name, email and/or password (always needs the current password)."""
+    try:
+        return users.update(user["id"], req.current_password, name=req.name, email=req.email,
+                            new_password=req.new_password,
+                            keep_token=request.cookies.get(SESSION_COOKIE))
+    except AuthError as e:
+        raise _auth_error(e) from e
+
+
+@app.delete("/api/account", status_code=204)
+def delete_account(req: DeleteAccountRequest, response: Response, user: dict = Depends(current_user)):
+    """Delete: the account AND every repository it owns (code, index, findings)."""
+    try:
+        users.delete(user["id"], req.password)
+    except AuthError as e:
+        raise _auth_error(e) from e
+    for meta in store.list():
+        if meta.get("owner_id") == user["id"]:
+            _delete_repo_data(meta["id"])
+    response.delete_cookie(SESSION_COOKIE, path="/")
+
+
+# ---------------------------------------------------------------- repositories
+@app.get("/api/repos")
+def list_repos(user: dict = Depends(current_user)):
+    """Only the logged-in user's repositories."""
+    return [m for m in store.list() if m.get("owner_id") == user["id"]]
+
+
+@app.post("/api/repos/github", status_code=202)
+def add_github(req: GithubRequest, user: dict = Depends(current_user)):
+    _provider()
+    name = req.url.rstrip("/").removesuffix(".git").split("/")[-1]
+    meta = store.create(name, "github", req.url, owner_id=user["id"])
+    store.update(meta["id"], branch=req.branch)
+
+    def fetch():
+        return store.clone_github(meta["id"], req.url, req.branch)
+
+    _start(meta["id"], fetch)
+    return meta
+
+
+@app.post("/api/repos/upload", status_code=202)
+def upload_zip(file: UploadFile = File(...), user: dict = Depends(current_user)):
+    _provider()
+    if not (file.filename or "").lower().endswith(".zip"):
+        raise HTTPException(400, "Please upload a .zip file")
+    limit = settings.max_upload_mb * 1024 * 1024
+    fd, tmp_name = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)  # Windows locks files with open handles
+    tmp = Path(tmp_name)
+    size = 0
+    with tmp.open("wb") as out:
+        while chunk := file.file.read(1024 * 1024):
+            size += len(chunk)
+            if size > limit:
+                out.close()
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(413, f"ZIP larger than {settings.max_upload_mb} MB")
+            out.write(chunk)
+    meta = store.create(Path(file.filename).stem, "zip", file.filename, owner_id=user["id"])
+
+    def fetch():
+        try:
+            store.extract_zip(meta["id"], tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return None
+
+    _start(meta["id"], fetch)
+    return meta
+
+
+@app.get("/api/repos/{repo_id}")
+def get_repo(repo_id: str, user: dict = Depends(current_user)):
+    return _meta_or_404(repo_id, user)
+
+
+@app.get("/api/repos/{repo_id}/findings")
+def get_findings(repo_id: str, user: dict = Depends(current_user)):
+    """Findings tab: the bugs saved from Find-bugs chats (checked against the code)."""
+    _meta_or_404(repo_id, user)
+    return analysis.combined(repo_id)
+
+
+@app.delete("/api/repos/{repo_id}/findings/{finding_id}", status_code=204)
+def dismiss_finding(repo_id: str, finding_id: str, user: dict = Depends(current_user)):
+    """Dismiss one finding (a false alarm, or a bug that has been fixed)."""
+    _meta_or_404(repo_id, user)
+    if not analysis.dismiss_ai_finding(repo_id, finding_id):
+        raise HTTPException(404, "No finding with that id")
+
+
+@app.delete("/api/repos/{repo_id}/findings", status_code=204)
+def clear_findings(repo_id: str, user: dict = Depends(current_user)):
+    """Remove all findings of this repository."""
+    _meta_or_404(repo_id, user)
+    analysis.clear(repo_id)
+
+
+class SqlRequest(BaseModel):
+    sql: str = Field(min_length=1, max_length=50_000)
+
+
+@app.get("/api/repos/{repo_id}/schema")
+def get_schema(repo_id: str, force: bool = False, user: dict = Depends(current_user)):
+    """Database schema discovered in the repository (cached per commit)."""
+    meta = _meta_or_404(repo_id, user)
+    if meta["status"] != "ready":
+        raise HTTPException(409, "Repository is not ready")
+    return schemas.get(repo_id, force=force)
+
+
+@app.post("/api/repos/{repo_id}/sql/validate")
+def validate_sql_endpoint(repo_id: str, req: SqlRequest, user: dict = Depends(current_user)):
+    """Validate SQL against the repository schema (syntax, tables/columns, empty-database dry run)."""
+    _meta_or_404(repo_id, user)
+    return validate_sql(req.sql, schemas.get(repo_id))
+
+
+class TestExecutionRequest(BaseModel):
+    enabled: bool
+
+
+class TestRunRequest(BaseModel):
+    test_path: str = Field(max_length=300)
+    test_code: str = Field(max_length=200_000)
+    target: str | None = None
+
+
+@app.post("/api/repos/{repo_id}/tests/execution")
+def set_test_execution(repo_id: str, req: TestExecutionRequest, user: dict = Depends(current_user)):
+    """Opt in/out of running this repository's code for test generation."""
+    meta = _meta_or_404(repo_id, user)
+    if meta["status"] != "ready":
+        raise HTTPException(409, "Repository is not ready")
+    meta = store.update(repo_id, allow_execution=req.enabled)
+    env_status = (meta.get("test_env") or {}).get("status")
+    if req.enabled and env_status not in ("ready", "creating"):
+        meta = store.update(repo_id, test_env={"status": "creating", "message": "Queued"})
+        threading.Thread(target=runner.setup, args=(repo_id,), daemon=True).start()
+    return meta
+
+
+@app.post("/api/repos/{repo_id}/tests/run")
+def run_tests(repo_id: str, req: TestRunRequest, user: dict = Depends(current_user)):
+    """Re-run a (possibly edited) test file, e.g. from the results card."""
+    _meta_or_404(repo_id, user)
+    try:
+        return runner.run(repo_id, req.test_path, req.test_code, req.target)
+    except ExecutionDisabled as e:
+        raise HTTPException(403, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(500, str(e)) from e
+
+
+def _sync(repo_id: str) -> None:
+    def progress(pct: int, msg: str) -> None:
+        store.update(repo_id, progress=pct, message=msg)
+
+    try:
+        stats = sync_repo(store, indexes, get_provider(), repo_id, progress)
+        store.update(repo_id, status="ready", progress=100, message="Ready", error=None, **stats)
+        log.info("Synced %s: %s", repo_id, stats["last_sync"]["counts"])
+    except RepoError as e:
+        # git failed before anything changed: the existing index is still valid.
+        store.update(repo_id, status="ready", progress=100, message="Ready",
+                     last_sync={"at": now_iso(), "error": str(e)[:500]})
+    except Exception as e:
+        log.exception("Sync failed for %s", repo_id)
+        store.update(repo_id, status="error", message="Failed",
+                     error=f"Sync failed while re-indexing: {str(e)[:500]}. Use Retry to rebuild the index.")
+
+
+@app.post("/api/repos/{repo_id}/sync", status_code=202)
+def sync(repo_id: str, user: dict = Depends(current_user)):
+    """Pull the latest commit from GitHub and re-index only the files that changed."""
+    meta = _meta_or_404(repo_id, user)
+    if meta["status"] != "ready":
+        raise HTTPException(409, f"Repository is busy (status: {meta['status']})")
+    if meta["source_type"] != "github":
+        raise HTTPException(400, "Only GitHub repositories can be synced. Upload the new ZIP as a new repository.")
+    _provider()
+    queued = store.update(repo_id, status="syncing", progress=1, message="Queued for sync")
+    threading.Thread(target=_sync, args=(repo_id,), daemon=True).start()
+    return queued
+
+
+@app.post("/api/repos/{repo_id}/retry", status_code=202)
+def retry_repo(repo_id: str, user: dict = Depends(current_user)):
+    meta = _meta_or_404(repo_id, user)
+    if meta["status"] not in ("ready", "error"):
+        raise HTTPException(409, "Repository is already being processed")
+    _provider()
+    if meta["source_type"] != "github" and not meta.get("fetched"):
+        raise HTTPException(400, "The ZIP is no longer available. Please upload it again.")
+    queued = store.update(repo_id, status="pending", progress=0, message="Queued", error=None)
+    _restart_ingestion(meta)
+    return queued
+
+
+@app.delete("/api/repos/{repo_id}", status_code=204)
+def delete_repo(repo_id: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    indexes.delete(repo_id)
+    store.delete(repo_id)
+
+
+@app.get("/api/repos/{repo_id}/tree")
+def repo_tree(repo_id: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    return store.file_tree(repo_id)
+
+
+@app.get("/api/repos/{repo_id}/file")
+def repo_file(repo_id: str, path: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    try:
+        return {"path": path, "content": store.read_text(repo_id, path)}
+    except RepoError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@app.post("/api/repos/{repo_id}/chat")
+def chat(repo_id: str, req: ChatRequest, user: dict = Depends(current_user)):
+    meta = _meta_or_404(repo_id, user)
+    if meta["status"] != "ready":
+        raise HTTPException(409, f"Repository is not ready (status: {meta['status']})")
+    provider = _provider()
+    history = [Message(m.role, m.content) for m in req.messages]
+
+    def events():
+        try:
+            for ev in run_chat(meta, history, req.mode, store, indexes, provider, analysis, runner, schemas):
+                yield f"data: {json.dumps(ev)}\n\n"
+        except Exception as e:
+            log.exception("Chat failed")
+            yield f"data: {json.dumps({'type': 'error', 'message': describe_error(e)})}\n\n"
+        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

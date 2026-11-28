@@ -1,0 +1,202 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Premium dark theme (deep navy-black, violet/indigo accent). Values are HSL triples. */
+@layer base {
+  :root {
+    /* Black with neon greens #187E5F / #0B5844 / #00381F. Values are HSL triples. */
+    --background: 0 0% 0%;
+    --foreground: 150 20% 94%;
+    --card: 160 60% 4%;
+    --card-foreground: 150 20% 94%;
+    --popover: 160 55% 5%;
+    --popover-foreground: 150 20% 94%;
+    --primary: 162 68% 29%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 160 35% 9%;
+    --secondary-foreground: 150 20% 94%;
+    --muted: 160 35% 7%;
+    --muted-foreground: 155 14% 64%;
+    --accent: 162 70% 11%;
+    --accent-foreground: 157 55% 62%;
+    --destructive: 0 78% 62%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 152 62% 46%;
+    --success-foreground: 0 0% 100%;
+    --warning: 38 92% 56%;
+    --warning-foreground: 30 30% 10%;
+    --border: 162 45% 13%;
+    --input: 162 45% 16%;
+    --ring: 160 60% 40%;
+    --code: 0 0% 2%;
+    --radius: 0.75rem;
+    color-scheme: dark;
+  }
+
+  * {
+    @apply border-border;
+  }
+  /* Utilities like `flex` would otherwise override the hidden attribute. */
+  [hidden] {
+    display: none !important;
+  }
+  html, body, #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-size: 14px;
+    font-feature-settings: "cv11", "ss01", "ss03";
+  }
+  code, pre, kbd {
+    @apply font-mono;
+  }
+  ::selection {
+    background: hsl(var(--primary) / 0.35);
+  }
+}
+
+@layer components {
+  /* Soft violet glow behind the app, like a lit studio backdrop. */
+  .app-backdrop {
+    background: #000000;
+  }
+  /* Faint grid used on hero areas. */
+  .bg-grid {
+    background-image:
+      linear-gradient(hsl(var(--foreground) / 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--foreground) / 0.035) 1px, transparent 1px);
+    background-size: 36px 36px;
+  }
+  .glass {
+    @apply border border-white/[0.07] bg-card/70 backdrop-blur-xl;
+  }
+  .text-gradient {
+    background-image: linear-gradient(90deg, #ffffff, #a6e9cf 45%, #62d0a7);
+    @apply bg-clip-text text-transparent;
+  }
+  /* ---- Neon greens: #187E5F (main), #0B5844, #00381F ---- */
+  .neon-backdrop {
+    background: #000000;
+  }
+  .brand-gradient,
+  .neon-gradient {
+    background-image: linear-gradient(135deg, #2fa87e 0%, #187E5F 45%, #0B5844 100%);
+    box-shadow: 0 0 22px rgb(24 126 95 / 0.55), 0 0 2px rgb(98 208 167 / 0.9);
+  }
+  .glass {
+    background-color: rgb(0 56 31 / 0.22);
+    border-color: rgb(24 126 95 / 0.30);
+  }
+  .auth-page .glass {
+    background-color: rgb(0 56 31 / 0.35);
+    border-color: rgb(24 126 95 / 0.35);
+  }
+  .auth-page .auth-card {
+    border-color: rgb(24 126 95 / 0.6);
+    box-shadow: 0 0 0 1px rgb(24 126 95 / 0.25), 0 0 40px rgb(24 126 95 / 0.30), 0 30px 80px -20px rgb(0 0 0 / 0.8);
+  }
+  .auth-page .text-gradient {
+    text-shadow: 0 0 40px rgb(24 126 95 / 0.55);
+  }
+  input:not([type="checkbox"]):not([type="file"]), textarea, select {
+    background-color: rgb(0 26 14 / 0.7);
+    border-color: rgb(11 88 68 / 0.9);
+  }
+  .input-row textarea {
+    background-color: transparent;
+  }
+  input:focus-visible, textarea:focus-visible {
+    border-color: #187E5F;
+    box-shadow: 0 0 0 4px rgb(24 126 95 / 0.22), 0 0 16px rgb(24 126 95 / 0.40);
+  }
+  .input-row textarea:focus-visible {
+    box-shadow: none;
+  }
+  .tabs {
+    background-color: rgb(0 26 14 / 0.6);
+    border-color: rgb(11 88 68 / 0.7);
+  }
+  [role="tab"][data-state="active"],
+  .view-tabs a.active {
+    background-color: rgb(24 126 95 / 0.32);
+    box-shadow: inset 0 0 0 1px rgb(98 208 167 / 0.35), 0 0 14px rgb(24 126 95 / 0.40);
+  }
+  button.primary:not(.bg-destructive) {
+    background-image: linear-gradient(180deg, #1f9a74, #187E5F 50%, #0B5844);
+    box-shadow: 0 0 22px rgb(24 126 95 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  button.primary:not(.bg-destructive):hover {
+    box-shadow: 0 0 32px rgb(24 126 95 / 0.8), inset 0 1px 0 rgb(255 255 255 / 0.22);
+  }
+
+  /* Thin bright line along the top edge of glass cards. */
+  .edge-light {
+    position: relative;
+  }
+  .edge-light::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 1px;
+    border-radius: inherit;
+    background: linear-gradient(90deg, transparent, hsl(0 0% 100% / 0.14), transparent);
+    pointer-events: none;
+  }
+
+  /* Clickable `path:12-20` citations in answers, findings and schema tables. */
+  .citation {
+    @apply inline-flex items-center rounded-md border border-primary/30 bg-primary/10 px-1.5 py-px
+      font-mono text-[0.82em] text-accent-foreground transition-all hover:border-primary/60 hover:bg-primary/20;
+  }
+
+  /* Answers are Markdown: the typography plugin styles them, these refine it for code. */
+  .answer {
+    @apply prose prose-invert prose-sm max-w-none leading-relaxed prose-headings:mb-2 prose-headings:mt-5
+      prose-headings:font-semibold prose-p:my-2 prose-a:text-accent-foreground prose-strong:text-foreground
+      prose-li:my-0.5 prose-pre:my-0 prose-pre:bg-transparent prose-pre:p-0 prose-th:text-foreground;
+  }
+  .answer :not(pre) > code {
+    @apply rounded-md border border-white/[0.06] bg-secondary px-1.5 py-0.5 text-[0.84em] font-normal before:content-none after:content-none;
+  }
+  .answer table {
+    @apply block overflow-x-auto;
+  }
+
+  /* Blinking cursor while an answer streams in. */
+  .streaming > :last-child::after {
+    content: "▍";
+    @apply ml-0.5 text-primary;
+    animation: blink 1s steps(2, start) infinite;
+  }
+}
+
+@keyframes blink {
+  to { visibility: hidden; }
+}
+
+/* highlight.js: keep its colours but let our panels provide the background. */
+.hljs {
+  background: transparent !important;
+  padding: 0 !important;
+}
+
+/* Code viewer lines: highlighted citation range and untested (coverage) lines. */
+.code-line.hit {
+  background: linear-gradient(90deg, hsl(var(--primary) / 0.22), hsl(var(--primary) / 0.08));
+  box-shadow: inset 2px 0 0 hsl(var(--primary));
+}
+.code-line.miss {
+  background: hsl(var(--destructive) / 0.12);
+  box-shadow: inset 2px 0 0 hsl(var(--destructive));
+}
+.code-line.miss .ln {
+  color: hsl(var(--destructive));
+}
+
+/* Quiet scrollbars that match the dark theme. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border)) transparent;
+}

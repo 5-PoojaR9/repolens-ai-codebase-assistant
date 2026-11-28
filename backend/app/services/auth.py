@@ -1,0 +1,194 @@
+"""User accounts and login sessions, stored in SQLite (data/app.db).
+
+* Passwords are never stored: only a salted scrypt hash (Python's hashlib, no extra library).
+* A login creates a random session token. The browser keeps it in an httpOnly cookie (page
+  scripts cannot read it); the database keeps only its SHA-256 hash, so a leaked database file
+  does not give anyone a working session.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+
+SESSION_SECONDS = 14 * 24 * 3600
+MIN_PASSWORD = 8
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class AuthError(Exception):
+    """A problem the user can fix (wrong password, email taken...). `status` is the HTTP code."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        _, salt_hex, digest_hex = stored.split("$")
+        digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), n=2**14, r=8, p=1, dklen=32)
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _clean_email(email: str) -> str:
+    email = (email or "").strip().lower()
+    if not EMAIL_RE.match(email) or len(email) > 200:
+        raise AuthError("Please enter a valid email address.")
+    return email
+
+
+def _clean_name(name: str) -> str:
+    name = " ".join((name or "").split())
+    if not 1 <= len(name) <= 80:
+        raise AuthError("Please enter your name (up to 80 characters).")
+    return name
+
+
+def _check_password(password: str) -> None:
+    if len(password or "") < MIN_PASSWORD:
+        raise AuthError(f"The password must be at least {MIN_PASSWORD} characters.")
+
+
+class UserStore:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock, self._db:
+            self._db.executescript("""
+                CREATE TABLE IF NOT EXISTS users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at REAL NOT NULL
+                );
+            """)
+
+    @staticmethod
+    def _public(row) -> dict:
+        return {"id": row["id"], "email": row["email"], "name": row["name"],
+                "created_at": row["created_at"]}
+
+    # ---------------------------------------------------------------- create / read
+    def count(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+    def register(self, name: str, email: str, password: str) -> dict:
+        name, email = _clean_name(name), _clean_email(email)
+        _check_password(password)
+        user_id = uuid.uuid4().hex[:16]
+        with self._lock, self._db:
+            if self._db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+                raise AuthError("An account with this email already exists. Log in instead.", 409)
+            self._db.execute(
+                "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                (user_id, email, name, hash_password(password), time.time()))
+        return self.get(user_id)
+
+    def get(self, user_id: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return self._public(row) if row else None
+
+    def authenticate(self, email: str, password: str) -> dict:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM users WHERE email = ?",
+                                   ((email or "").strip().lower(),)).fetchone()
+        if not row or not verify_password(password or "", row["password_hash"]):
+            raise AuthError("Wrong email or password.", 401)  # same message: don't reveal which
+        return self._public(row)
+
+    # ---------------------------------------------------------------- sessions
+    def create_session(self, user_id: str) -> str:
+        token = secrets.token_urlsafe(32)
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
+            self._db.execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                             (_token_hash(token), user_id, time.time() + SESSION_SECONDS))
+        return token
+
+    def user_for_token(self, token: str | None) -> dict | None:
+        if not token:
+            return None
+        with self._lock:
+            row = self._db.execute(
+                "SELECT users.* FROM sessions JOIN users ON users.id = sessions.user_id "
+                "WHERE sessions.token_hash = ? AND sessions.expires_at > ?",
+                (_token_hash(token), time.time())).fetchone()
+        return self._public(row) if row else None
+
+    def end_session(self, token: str | None) -> None:
+        if token:
+            with self._lock, self._db:
+                self._db.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
+
+    # ---------------------------------------------------------------- update / delete
+    def update(self, user_id: str, current_password: str, name: str | None = None,
+               email: str | None = None, new_password: str | None = None,
+               keep_token: str | None = None) -> dict:
+        """Change name/email/password. Requires the current password. A password change logs
+        out every other session (other browsers/devices)."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise AuthError("Account not found.", 404)
+        if not verify_password(current_password or "", row["password_hash"]):
+            raise AuthError("Your current password is not correct.", 403)
+        fields: dict[str, str] = {}
+        if name is not None and _clean_name(name) != row["name"]:
+            fields["name"] = _clean_name(name)
+        if email is not None and _clean_email(email) != row["email"]:
+            fields["email"] = _clean_email(email)
+        if new_password:
+            _check_password(new_password)
+            fields["password_hash"] = hash_password(new_password)
+        if fields:
+            with self._lock, self._db:
+                if "email" in fields and self._db.execute(
+                        "SELECT 1 FROM users WHERE email = ? AND id != ?", (fields["email"], user_id)).fetchone():
+                    raise AuthError("Another account already uses this email.", 409)
+                sets = ", ".join(f"{k} = ?" for k in fields)
+                self._db.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user_id))
+                if "password_hash" in fields:
+                    self._db.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                                     (user_id, _token_hash(keep_token or "")))
+        return self.get(user_id)
+
+    def delete(self, user_id: str, current_password: str) -> None:
+        with self._lock:
+            row = self._db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise AuthError("Account not found.", 404)
+        if not verify_password(current_password or "", row["password_hash"]):
+            raise AuthError("Your password is not correct.", 403)
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM users WHERE id = ?", (user_id,))

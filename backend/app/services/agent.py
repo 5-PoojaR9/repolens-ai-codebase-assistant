@@ -1,0 +1,596 @@
+"""Agentic code assistant: the LLM explores the repository through tools before answering."""
+from __future__ import annotations
+
+import fnmatch
+import inspect
+import json
+import logging
+import re
+from typing import Iterator
+
+from app.config import settings
+from app.services.analysis import AnalysisManager, scan_secrets, secrets_for_agent
+from app.services.indexer import IndexManager
+from app.services.llm import LLMProvider, Message, ToolSpec
+from app.services.repo_store import RepoError, RepoStore
+from app.services.sqlschema import SchemaManager, schema_for_agent, validate_sql, validation_for_agent
+from app.services.testrunner import ExecutionDisabled, TestRunner
+from app.services.testrunner import format_for_agent as format_tests_for_agent
+
+log = logging.getLogger(__name__)
+
+MAX_READ_LINES = 150
+
+TOOLS = [
+    ToolSpec(
+        "search_code",
+        "Semantic + keyword search over the repository. Returns the most relevant "
+        "functions/classes/sections with file paths and line numbers. Use natural "
+        "language or identifiers.",
+        {"type": "object", "properties": {
+            "query": {"type": "string", "description": "What to look for"},
+            "top_k": {"type": "integer", "description": "Number of results (1-15, default 6)"},
+        }, "required": ["query"]},
+    ),
+    ToolSpec(
+        "read_file",
+        "Read a file (or a line range of it) with line numbers. Max 150 lines per call; "
+        "prefer reading only the range you need.",
+        {"type": "object", "properties": {
+            "path": {"type": "string", "description": "Repository-relative file path"},
+            "start_line": {"type": "integer"},
+            "end_line": {"type": "integer"},
+        }, "required": ["path"]},
+    ),
+    ToolSpec(
+        "grep",
+        "Regex search across repository files (case-insensitive). Good for finding usages "
+        "and call sites of a symbol.",
+        {"type": "object", "properties": {
+            "pattern": {"type": "string", "description": "Python regular expression"},
+            "file_glob": {"type": "string", "description": "Optional glob, e.g. '*.py' or 'src/**'"},
+        }, "required": ["pattern"]},
+    ),
+    ToolSpec(
+        "find_symbol",
+        "Find where a function, method or class is defined, by name "
+        "(e.g. 'create_user' or 'UserService.create_user').",
+        {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+    ),
+    ToolSpec(
+        "list_files",
+        "List repository files, optionally under a directory prefix.",
+        {"type": "object", "properties": {
+            "directory": {"type": "string", "description": "Directory prefix, '' for root"},
+        }},
+    ),
+    ToolSpec(
+        "scan_secrets",
+        "Scan every file of the repository (any language, plus .env and key files) for "
+        "hard-coded secrets: API keys, tokens, private keys and passwords. Values are masked.",
+        {"type": "object", "properties": {}},
+    ),
+    ToolSpec(
+        "run_tests",
+        "Write a pytest test file into a sandbox copy of the repository and run it with "
+        "coverage. Returns pass/fail per test, failure tracebacks and coverage of the target "
+        "file. Call again with the corrected FULL file content to re-run after fixing.",
+        {"type": "object", "properties": {
+            "test_path": {"type": "string",
+                          "description": "Where the test file goes, e.g. tests/test_db.py"},
+            "test_code": {"type": "string", "description": "Complete content of the test file"},
+            "target": {"type": "string",
+                       "description": "Repo-relative path of the source file under test (for coverage)"},
+        }, "required": ["test_path", "test_code"]},
+    ),
+    ToolSpec(
+        "get_schema",
+        "Get the repository's database schema (tables, columns, types, primary/foreign keys) "
+        "extracted from CREATE TABLE statements, ORM models (SQLAlchemy, Django), Alembic "
+        "migrations and SQL queries in the code, plus the detected SQL dialect.",
+        {"type": "object", "properties": {
+            "table_filter": {"type": "string", "description": "Only tables whose name contains this"},
+        }},
+    ),
+    ToolSpec(
+        "validate_sql",
+        "Validate a SQL query against the repository schema: syntax in the detected dialect, "
+        "every table/column must exist (with suggestions), and a dry run on an empty copy of "
+        "the schema. Call after writing a query and again after each fix.",
+        {"type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"]},
+    ),
+]
+TOOL_NAMES = ", ".join(t.name for t in TOOLS)
+
+BASE_PROMPT = """You are RepoLens, an expert senior engineer helping a developer \
+understand and improve the repository "{name}".
+
+Repository overview:
+- {file_count} indexed files; languages: {languages}
+- Top-level layout:
+{layout}
+
+How to work:
+0. The ONLY tools that exist are: {tool_names}. \
+Never call any other tool (there is no code execution, browser or python tool).
+1. ALWAYS ground your answer in the actual code. Use search_code / find_symbol / grep to locate \
+code and read_file to read it before you make claims. Never invent files, functions or behaviour.
+2. Be efficient: prefer a few targeted tool calls; read only the line ranges you need.
+3. Cite code you rely on as inline code in the form `path/to/file.ext:START-END` \
+(e.g. `app/auth.py:12-40`) in your prose, including right before each code block you quote. \
+The UI turns these into clickable links. Use a plain ASCII hyphen in line ranges.
+4. Answer in GitHub-flavoured Markdown. Use fenced code blocks with a language tag for code. \
+Never put code blocks or multi-line code inside table cells. Always use the FULL file path exactly \
+as the tools show it, never a shortened one.
+5. If the repository does not contain the answer, say so plainly.
+"""
+
+MODE_PROMPTS = {
+    "ask": "",
+    "explain": """
+Task mode: EXPLAIN CODE. Locate the requested function/class/module and explain it:
+- Purpose in one or two sentences, then a step-by-step walkthrough of the logic.
+- Inputs, outputs, side effects, exceptions raised.
+- Who calls it (use grep) and what it depends on.
+- Time/space complexity where relevant, and non-obvious edge cases.""",
+    "bugs": """
+Task mode: BUG, SECURITY & OPTIMIZATION REVIEW (works the same for every language).
+1. If the user named a file or folder, review that. Otherwise use list_files and pick the 3-5 most \
+important files (entry points, controllers/handlers, services, database and authentication code).
+2. Call scan_secrets once to check for hard-coded keys and passwords.
+3. READ the code (read_file) before claiming anything. Look for: logic errors, crashes (null/None, \
+index, type errors), unhandled errors, injection (SQL, command), missing validation or \
+authorization, path traversal, unsafe deserialization, resource leaks, race conditions, and \
+performance problems in hot paths. Never claim something is missing without having read the code \
+where it would be.
+Report confirmed issues ordered by severity (Critical/High/Medium/Low), each under its own \
+### heading (not in a table). For each: location citation, what is wrong, a concrete failure \
+scenario, and a suggested fix as a code block. Only cite line numbers you actually read. Do not \
+pad the list. Every issue you report is saved to the Findings tab, so only report real problems.
+Only say you reviewed files you actually read with read_file in this conversation; never claim a \
+"thorough" or "systematic" review of files you did not open. If you found nothing, say which files \
+you checked. Do not write or run tests in this mode.""",
+    "docs": """
+Task mode: DOCUMENTATION. Read the requested code and produce documentation: docstrings / \
+JSDoc in the repository's existing style for each public function and class, plus a Markdown \
+overview (purpose, usage example, parameters, return values). For a whole-repo request, write a \
+README with overview, architecture, setup, and usage, based only on what is in the code.""",
+    "tests": """
+Task mode: UNIT TESTS THAT ACTUALLY RUN (Python/pytest).
+1. Read the target code (read_file) and check for existing tests/conftest.py to match conventions \
+and import style. Imports must work from the repository root (src/ is also on the path).
+2. Write ONE complete pytest file covering normal cases, edge cases and error paths. Only test \
+functions and classes you have SEEN in the code; never invent APIs. Mock external \
+I/O (network, real databases, subprocess, time) with unittest.mock or pytest fixtures (tmp_path, \
+monkeypatch). If a third-party module is missing, mock it rather than skipping the test.
+3. Call run_tests with the full file, a test_path like tests/test_<module>.py and target = the \
+source file under test.
+4. If tests fail, decide for each failure whether the TEST is wrong (fix it) or the CODE has a \
+bug. Never weaken an assertion just to make a correct test pass. Re-run with the full corrected \
+file. At most 3 runs.
+5. Final answer: the result (X passed / Y failed, coverage %), any REAL bugs found in the code \
+(with citation, failing test name and suggested fix), and which lines are still untested. The UI \
+already shows the final test file, so do NOT paste it again.
+If run_tests reports that execution is disabled, write the test file in a code block instead and \
+tell the user to enable test execution in the Tests banner to verify it.""",
+    "sql": """
+Task mode: SQL GENERATION VALIDATED AGAINST THE REAL SCHEMA.
+1. Call get_schema first. Use ONLY tables and columns it lists, in the detected dialect.
+2. Write the query. Prefer explicit JOINs, qualify columns with table aliases, avoid SELECT *.
+3. Call validate_sql with the query. If it is INVALID, fix every listed problem (use the \
+suggestions) and validate again. At most 3 validations.
+4. Final answer: the final query in a ```sql block, a short explanation of how it works, the \
+tables/columns used, and any assumptions (e.g. about inferred tables or business rules). \
+If get_schema finds no schema, say so, ask the user for their table structure or state the \
+assumed schema clearly, and still validate the syntax.
+For UPDATE/DELETE, always include a WHERE clause unless the user explicitly wants every row.""",
+}
+
+
+class RepoTools:
+    def __init__(self, repo_id: str, store: RepoStore, indexes: IndexManager,
+                 provider: LLMProvider, analysis: AnalysisManager | None = None,
+                 runner: TestRunner | None = None, schemas: SchemaManager | None = None):
+        self.repo_id = repo_id
+        self.store = store
+        self.indexes = indexes
+        self.provider = provider
+        self.analysis = analysis
+        self.runner = runner
+        self.schemas = schemas
+        self.events: list[dict] = []  # structured results for the UI (e.g. test runs)
+        self.read_ranges: dict[str, list[tuple[int, int]]] = {}  # what was really read
+
+    def reviewed_summary(self) -> str:
+        """Which files/lines were actually read, from the tool calls (not the model's claims)."""
+        if not self.read_ranges:
+            return ""
+        parts = []
+        for path, ranges in self.read_ranges.items():
+            merged: list[list[int]] = []
+            for s, e in sorted(ranges):
+                if merged and s <= merged[-1][1] + 1:
+                    merged[-1][1] = max(merged[-1][1], e)
+                else:
+                    merged.append([s, e])
+            spans = ", ".join(f"{s}-{e}" for s, e in merged)
+            parts.append(f"`{path}` (lines {spans})")
+        return "; ".join(parts)
+
+    def tool_get_schema(self, table_filter: str = "") -> str:
+        if self.schemas is None:
+            return "Error: schema extraction is not available."
+        return schema_for_agent(self.schemas.get(self.repo_id), table_filter)
+
+    def tool_validate_sql(self, sql: str) -> str:
+        if self.schemas is None:
+            return "Error: SQL validation is not available."
+        try:
+            result = validate_sql(sql, self.schemas.get(self.repo_id))
+        except Exception as e:  # parser edge cases must not crash the conversation
+            return f"Error: could not validate this SQL ({type(e).__name__}: {str(e)[:200]})."
+        self.events.append({"type": "sql_check", "check": result})
+        return validation_for_agent(result)
+
+    def tool_run_tests(self, test_path: str, test_code: str, target: str | None = None) -> str:
+        if self.runner is None:
+            return "Error: test runner is not available."
+        try:
+            result = self.runner.run(self.repo_id, test_path, test_code, target)
+        except ExecutionDisabled as e:
+            return f"Execution disabled: {e}"
+        except RuntimeError as e:  # environment setup (venv / pip) failed
+            return f"Error: the test environment could not be prepared: {e}"
+        self.events.append({"type": "test_run", "run": result})
+        return format_tests_for_agent(result)
+
+    def tool_scan_secrets(self) -> str:
+        return secrets_for_agent(scan_secrets(self.store, self.repo_id))
+
+    # Argument names models commonly use instead of ours.
+    ARG_ALIASES = {
+        "line_start": "start_line", "line_end": "end_line", "start": "start_line",
+        "end": "end_line", "from_line": "start_line", "to_line": "end_line",
+        "file": "path", "file_path": "path", "filename": "path", "k": "top_k",
+        "limit": "top_k", "glob": "file_glob", "include": "file_glob", "regex": "pattern",
+        "symbol": "name", "dir": "directory", "path_prefix": "directory",
+    }
+
+    def execute(self, name: str, args: dict) -> str:
+        handler = getattr(self, f"tool_{name}", None)
+        if handler is None:
+            return f"Error: unknown tool '{name}'. Available: {', '.join(t.name for t in TOOLS)}"
+        params = inspect.signature(handler).parameters
+        clean = {}
+        for key, value in args.items():
+            key = key if key in params else self.ARG_ALIASES.get(key, key)
+            if key in params and value is not None:
+                clean[key] = value
+        args = clean
+        try:
+            out = handler(**args)
+        except TypeError as e:
+            return f"Error: bad arguments for {name}: {e}"
+        except (RepoError, re.error, ValueError) as e:
+            return f"Error: {e}"
+        limit = settings.max_tool_output_chars
+        if len(out) > limit:
+            out = out[:limit] + "\n... [output truncated]"
+        return out
+
+    def tool_search_code(self, query: str, top_k: int = 6) -> str:
+        top_k = max(1, min(int(top_k), 15))
+        results = self.indexes.search(self.repo_id, query, self.provider, k=top_k)
+        if not results:
+            return "No results."
+        blocks = []
+        for c in results:
+            label = f" [{c.kind}: {c.symbol}]" if c.symbol else f" [{c.kind}]"
+            snippet = "\n".join(c.text.splitlines()[:25])
+            blocks.append(f"### {c.path}:{c.start_line}-{c.end_line}{label}\n{snippet}")
+        return "\n\n".join(blocks)
+
+    def tool_read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
+        lines = self.store.read_text(self.repo_id, path).splitlines()
+        start = max(1, int(start_line))
+        end = min(len(lines), int(end_line) if end_line else start + MAX_READ_LINES - 1)
+        end = min(end, start + MAX_READ_LINES - 1)
+        body = "\n".join(f"{i:>5} | {lines[i - 1]}" for i in range(start, end + 1))
+        more = f"\n... ({len(lines)} lines total)" if end < len(lines) else ""
+        if end >= start:
+            key = path.replace("\\", "/").lstrip("/")
+            self.read_ranges.setdefault(key, []).append((start, end))
+        return f"{path} (lines {start}-{end} of {len(lines)})\n{body}{more}"
+
+    def tool_grep(self, pattern: str, file_glob: str | None = None) -> str:
+        regex = re.compile(pattern, re.IGNORECASE)
+        hits: list[str] = []
+        for rel, full in self.store.iter_source_files(self.repo_id):
+            if file_glob and not (fnmatch.fnmatch(rel, file_glob)
+                                  or fnmatch.fnmatch(rel.rsplit("/", 1)[-1], file_glob)):
+                continue
+            try:
+                text = full.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for n, line in enumerate(text.splitlines(), 1):
+                if regex.search(line):
+                    hits.append(f"{rel}:{n}: {line.strip()[:200]}")
+                    if len(hits) >= 80:
+                        return "\n".join(hits) + "\n... (more matches, narrow the pattern)"
+        return "\n".join(hits) or "No matches."
+
+    def tool_find_symbol(self, name: str) -> str:
+        index = self.indexes.get(self.repo_id)
+        key = name.strip().lower()
+        found = index.symbols.get(key) or index.symbols.get(key.split(".")[-1], [])
+        if not found:  # fuzzy fallback
+            found = [c for k, cs in index.symbols.items() if key in k for c in cs][:10]
+        if not found:
+            return f"No definition found for '{name}'. Try grep or search_code."
+        return "\n".join(
+            f"{c.kind} {c.symbol} -> {c.path}:{c.start_line}-{c.end_line}" for c in found[:15]
+        )
+
+    def tool_list_files(self, directory: str = "") -> str:
+        prefix = directory.strip("/\\").replace("\\", "/")
+        files = [f for f in self.store.file_tree(self.repo_id)
+                 if not prefix or f == prefix or f.startswith(prefix + "/")]
+        if len(files) > 300:
+            return "\n".join(files[:300]) + f"\n... ({len(files)} files total, narrow the directory)"
+        return "\n".join(files) or "No files."
+
+
+def _layout(files: list[str]) -> str:
+    top: dict[str, int] = {}
+    for f in files:
+        head = f.split("/", 1)[0] + ("/" if "/" in f else "")
+        top[head] = top.get(head, 0) + 1
+    items = sorted(top.items(), key=lambda kv: (not kv[0].endswith("/"), kv[0]))[:30]
+    return "\n".join(f"  {k} ({v} files)" if k.endswith("/") else f"  {k}" for k, v in items)
+
+
+def build_system_prompt(meta: dict, files: list[str], mode: str) -> str:
+    langs = ", ".join(f"{k} ({v})" for k, v in list(meta.get("languages", {}).items())[:8])
+    prompt = BASE_PROMPT.format(
+        name=meta["name"], file_count=meta.get("file_count", len(files)),
+        languages=langs or "unknown", layout=_layout(files), tool_names=TOOL_NAMES,
+    )
+    return prompt + MODE_PROMPTS.get(mode, "")
+
+
+def run_chat(
+    meta: dict, history: list[Message], mode: str,
+    store: RepoStore, indexes: IndexManager, provider: LLMProvider,
+    analysis: AnalysisManager | None = None,
+    runner: TestRunner | None = None,
+    schemas: SchemaManager | None = None,
+) -> Iterator[dict]:
+    tools = RepoTools(meta["id"], store, indexes, provider, analysis, runner, schemas)
+    system = build_system_prompt(meta, store.file_tree(meta["id"]), mode)
+    validated: dict[str, dict] = {}  # normalised SQL -> result, for queries the agent validated
+    for event in provider.run_agent(system, history, TOOLS, tools.execute, settings.max_agent_steps):
+        if event["type"] == "answer":
+            event["content"] = resolve_citation_paths(linkify_citations(event["content"]),
+                                                      store.file_tree(meta["id"]))
+            if mode == "bugs" and event["content"].strip():
+                # State what was really read, so a "thorough review" claim can't mislead.
+                reviewed = tools.reviewed_summary()
+                event["content"] += (
+                    f"\n\n---\n*Reviewed in this answer: {reviewed}. Ask \"Find bugs in <file or folder>\" "
+                    "to review more of the code.*" if reviewed else
+                    "\n\n---\n*No files were read in full for this answer, so this is not a code review. "
+                    "Ask \"Find bugs in <file or folder>\" to review specific code.*")
+            if mode == "sql" and schemas is not None:
+                # Models sometimes skip validate_sql; never show unchecked SQL.
+                yield from _ensure_sql_validated(event, validated, schemas, meta["id"])
+        yield event
+        if event["type"] == "answer" and mode == "bugs" and analysis is not None and event["content"].strip():
+            outcome = extract_ai_findings(event["content"], provider, analysis, meta["id"])
+            added = outcome["added"]
+            if added or outcome["duplicates"] or outcome["rejected"]:
+                yield {"type": "findings_added", "count": len(added),
+                       "titles": [f["title"] for f in added][:10],
+                       "unconfirmed": sum(f["confidence"] == "unconfirmed" for f in added),
+                       "duplicates": outcome["duplicates"][:10],
+                       "rejected": outcome["rejected"][:10]}
+        for ev in tools.events:
+            if ev["type"] == "sql_check":
+                validated[_norm_sql(ev["check"]["sql"])] = ev["check"]
+        # Tools run inside the provider loop; forward their structured results right after.
+        while tools.events:
+            yield tools.events.pop(0)
+
+
+EXTRACT_SYSTEM = "You convert a code review into structured JSON. Output only JSON, no prose."
+EXTRACT_PROMPT = """List every distinct bug or security issue that the code review below reports \
+as a real problem. Skip issues it dismissed as false positives, and skip suggestions that are \
+only style or "could not check".
+
+Return ONLY a JSON array (no markdown fence). Each item:
+{{"severity": "critical|high|medium|low", "category": "security|bug|quality", \
+"title": "the issue's title EXACTLY as the review writes it (copy it; drop only the severity \
+label and any file path)", "path": "file path exactly as written in the review", \
+"start_line": number or null, "end_line": number or null, \
+"description": "1-2 sentences: what is wrong and why it matters"}}
+Use the severity EXACTLY as the review states it for each issue (do not re-judge it). Include \
+every issue the review reports, including low-severity ones.
+If the review reports no problems, return [].
+
+Code review:
+<<<
+{review}
+>>>"""
+
+
+VERIFY_SYSTEM = ("You are a careful senior engineer double-checking another reviewer's claims "
+                 "against the actual source code. Output only JSON.")
+VERIFY_PROMPT = """For each claimed issue below you get the real code it points to. Give one verdict:
+- "confirmed": the problem is clearly visible in the code shown.
+- "false": the code shown CONTRADICTS the claim (for example, the thing said to be missing is \
+present, or the described behaviour cannot happen).
+- "unclear": the claim may be true but the code shown is not enough to prove it (for example, a \
+risk that depends on code elsewhere).
+Return ONLY a JSON array: [{{"id": "<id>", "verdict": "confirmed|false|unclear", "reason": "short reason"}}]
+
+{claims}"""
+EXCERPT_LINES = 40          # code shown per claim in long files
+WHOLE_FILE_LINES = 150      # files up to this size are shown in full
+VERIFY_BATCH_CHARS = 9000   # keeps each verification request well under the free-tier size limit
+
+
+def _parse_json_array(raw: str) -> list:
+    start, end = raw.find("["), raw.rfind("]")
+    items = json.loads(raw[start : end + 1]) if start != -1 and end > start else []
+    return items if isinstance(items, list) else []
+
+
+def _claim_block(f: dict, store: RepoStore, repo_id: str) -> str:
+    lines = store.read_text(repo_id, f["path"]).splitlines()
+    if len(lines) <= WHOLE_FILE_LINES:  # small file: show all of it, so nothing relevant is cut off
+        lo, hi = 1, len(lines)
+    else:
+        half = (EXCERPT_LINES - (f["end_line"] - f["line"])) // 2
+        lo = max(1, f["line"] - max(half, 8))
+        hi = min(len(lines), max(f["end_line"], lo + EXCERPT_LINES - 1))
+    code = "\n".join(f"{n:>4} | {lines[n - 1]}" for n in range(lo, hi + 1))
+    return (f"### Claim id={f['id']} [{f['severity']}] {f['message']}\n"
+            f"File {f['path']}, lines {lo}-{hi}:\n```\n{code}\n```")
+
+
+def verify_ai_findings(findings: list[dict], provider: LLMProvider, store: RepoStore,
+                       repo_id: str) -> tuple[list[dict], list[dict]]:
+    """Check each finding against the actual code. Returns (kept, rejected):
+    confirmed ones are kept as "verified"; claims the code contradicts (like "X is missing"
+    when X is right there) are rejected; ones the code cannot settle are kept as
+    "unconfirmed" with the reason, so the Findings tab matches what the chat reported."""
+    blocks = [(f, _claim_block(f, store, repo_id)) for f in findings]
+    batches, cur, size = [], [], 0
+    for f, block in blocks:
+        if cur and size + len(block) > VERIFY_BATCH_CHARS:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append((f, block))
+        size += len(block)
+    if cur:
+        batches.append(cur)
+
+    kept: list[dict] = []
+    rejected: list[dict] = []
+    for batch in batches:
+        try:
+            raw = provider.complete(VERIFY_SYSTEM, VERIFY_PROMPT.format(claims="\n\n".join(b for _, b in batch)))
+            verdicts = {str(v.get("id")): v for v in _parse_json_array(raw) if isinstance(v, dict)}
+        except Exception:
+            log.exception("Verification request failed; keeping %d findings as unconfirmed", len(batch))
+            verdicts = {}
+        for f, _ in batch:
+            v = verdicts.get(f["id"]) or {}
+            verdict = str(v.get("verdict") or ("confirmed" if v.get("real") is True else
+                                               "false" if v.get("real") is False else "unclear")).lower()
+            reason = str(v.get("reason") or "could not be checked automatically")[:300]
+            if verdict == "false":
+                rejected.append({"title": f["title"], "reason": reason})
+                log.info("Rejected AI finding %s (%s): %s", f["path"], f["title"], reason)
+            else:
+                kept.append({**f, "confidence": "verified" if verdict == "confirmed" else "unconfirmed",
+                             "verification": reason})
+    return kept, rejected
+
+
+def extract_ai_findings(answer: str, provider: LLMProvider, analysis: AnalysisManager,
+                        repo_id: str) -> dict:
+    """Turn a Find-bugs answer into Findings-tab entries: extract -> skip ones already saved
+    -> check against the real code -> save. Returns what happened to every issue, so the chat
+    can explain it. Never raises: the answer is already delivered."""
+    result = {"added": [], "duplicates": [], "rejected": []}
+    try:
+        raw = provider.complete(EXTRACT_SYSTEM, EXTRACT_PROMPT.format(review=answer[:12000]))
+        prepared, duplicates, unplaced = analysis.prepare_ai_findings(repo_id, _parse_json_array(raw))
+        result["duplicates"], result["rejected"] = duplicates, unplaced
+        if prepared:
+            kept, rejected = verify_ai_findings(prepared, provider, analysis.store, repo_id)
+            result["added"] = analysis.save_ai_findings(repo_id, kept)
+            result["rejected"] += rejected
+    except Exception:
+        log.exception("Could not extract findings from the review")
+    return result
+
+
+_SQL_BLOCK = re.compile(r"```sql[^\n]*\n(.*?)```", re.S | re.I)
+
+
+def _norm_sql(sql: str) -> str:
+    """Formatting-insensitive form, so a re-indented copy of a validated query matches."""
+    try:
+        import sqlglot
+
+        return ";".join(e.sql() for e in sqlglot.parse(sql) if e).lower()
+    except Exception:
+        return re.sub(r"\s+", " ", sql).strip().rstrip(";").strip().lower()
+
+
+def _ensure_sql_validated(event: dict, validated: dict[str, dict], schemas: SchemaManager, repo_id: str):
+    """Make sure the answer's final SQL block was validated; flag it in the text if it failed."""
+    blocks = _SQL_BLOCK.findall(event["content"])
+    if not blocks:
+        return
+    result = validated.get(_norm_sql(blocks[-1]))
+    if result is None:  # the agent skipped validate_sql for this query: check it now
+        try:
+            result = validate_sql(blocks[-1], schemas.get(repo_id))
+        except Exception:
+            return
+        yield {"type": "sql_check", "check": result}
+    if not result["valid"]:
+        problems = "\n".join(f"> - {e['message']}" for e in result["errors"])
+        event["content"] += ("\n\n> ⚠️ **This query does not pass validation against the "
+                             f"repository schema:**\n{problems}")
+
+
+_HYPHENS = str.maketrans({"‐": "-", "‑": "-", "‒": "-", "–": "-"})
+_PATH = r"(?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z]\w{0,5}"
+# "src/app.py (lines 10-20)", "src/app.py, line 10", "src/app.py lines 10 to 20"
+_PROSE_CITE = re.compile(
+    rf"(?<![`\w/])({_PATH}),?\s*\(?\s*lines?\s+(\d+)(?:\s*(?:-|to)\s*(\d+))?\s*\)?"
+)
+# bare "src/app.py:10-20" that is not already inline code
+_BARE_CITE = re.compile(rf"(?<![`\w/.])({_PATH}):(\d+)(?:-(\d+))?(?![`\w])")
+
+
+_INLINE_CITE = re.compile(rf"`({_PATH}):(\d+(?:-\d+)?)`")
+
+
+def resolve_citation_paths(text: str, files: list[str]) -> str:
+    """Fix citations whose path the model shortened (e.g. `src/main/App.java:10` when the file
+    is `backend/app/src/main/App.java`): if exactly one repo file ends with it, use that path."""
+    known = set(files)
+
+    def fix(m: re.Match) -> str:
+        path = m.group(1)
+        if path in known:
+            return m.group(0)
+        matches = [f for f in files if f.endswith("/" + path.lstrip("./"))]
+        return f"`{matches[0]}:{m.group(2)}`" if len(matches) == 1 else m.group(0)
+
+    parts = re.split(r"(```.*?```)", text, flags=re.S)
+    for i in range(0, len(parts), 2):  # outside fenced code blocks
+        parts[i] = _INLINE_CITE.sub(fix, parts[i])
+    return "".join(parts)
+
+
+def linkify_citations(text: str) -> str:
+    """Rewrite file/line references into `path:start-end` inline code (clickable in the UI).
+
+    Models do not always follow the citation format, so normalise common variants.
+    Fenced code blocks and existing inline code are left untouched.
+    """
+    def fmt(m: re.Match) -> str:
+        path, start, end = m.group(1), m.group(2), m.group(3)
+        return f"`{path}:{start}-{end}`" if end else f"`{path}:{start}`"
+
+    text = text.translate(_HYPHENS)
+    parts = re.split(r"(```.*?```|`[^`\n]*`)", text, flags=re.S)
+    for i in range(0, len(parts), 2):  # even indexes are outside code
+        parts[i] = _BARE_CITE.sub(fmt, _PROSE_CITE.sub(fmt, parts[i]))
+    return "".join(parts)

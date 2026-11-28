@@ -1,0 +1,596 @@
+import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
+import { useMutation } from "@tanstack/react-query";
+import {
+  ArrowUp, Bot, Bug, Check, ClipboardList, Copy, Database, Download, FileText, FlaskConical, Lightbulb, Loader2,
+  MessageSquare, Search, Sparkles, Square, Trash2,
+} from "lucide-react";
+import { AgentEvent, api, ChatMessage, Mode, Repo, SqlCheck, streamChat, TestRun } from "../api";
+import { useRefresh } from "../queries";
+import { cn } from "../lib/utils";
+import type { FileTarget } from "./FileViewer";
+import SqlCheckCard from "./SqlCheckCard";
+import TestRunCard from "./TestRunCard";
+import { Alert } from "./ui/alert";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Textarea } from "./ui/textarea";
+
+export interface Step {
+  name: string;
+  args: Record<string, unknown>;
+  preview?: string;
+}
+
+export interface QueuedPrompt {
+  text: string;
+  mode: Mode;
+}
+
+export interface Turn {
+  role: "user" | "assistant";
+  content: string;
+  mode?: Mode;
+  steps?: Step[];
+  error?: string;
+  pending?: boolean;
+  testRuns?: TestRun[];
+  sqlChecks?: SqlCheck[];
+  draft?: string; // answer text streaming in, replaced by `content` when complete
+  findingsAdded?: {
+    count: number; titles: string[]; unconfirmed?: number;
+    duplicates?: string[]; rejected?: { title: string; reason: string }[];
+  };
+}
+
+const MODES: { id: Mode; label: string; hint: string; examples: string[] }[] = [
+  { id: "ask", label: "Ask", hint: "Ask anything about the codebase",
+    examples: ["What does this project do and how is it structured?"] },
+  { id: "explain", label: "Explain", hint: "Explain a function, class or file",
+    examples: ["Explain the main entry point step by step"] },
+  { id: "bugs", label: "Find bugs", hint: "Bug, security & performance review",
+    examples: ["Find the bugs in this project."] },
+  { id: "docs", label: "Docs", hint: "Generate documentation",
+    examples: ["Generate a README for this repository"] },
+  { id: "tests", label: "Tests", hint: "Generate unit tests and run them",
+    examples: ["Write unit tests for the core business logic and run them"] },
+  { id: "sql", label: "SQL", hint: "Generate SQL checked against the repo's real schema",
+    examples: ["Write a SQL query for the 10 most recent records with their related data"] },
+];
+
+const MODE_ICON: Record<Mode, typeof Bug> = {
+  ask: MessageSquare, explain: Lightbulb, bugs: Bug, docs: FileText, tests: FlaskConical, sql: Database,
+};
+
+const CITATION =/^([\w@.\-/]+\.\w+|Dockerfile|Makefile):(\d+)(?:[-‐-–](\d+))?$/;
+
+function toolLabel(s: Step): string {
+  const a = s.args;
+  switch (s.name) {
+    case "search_code": return `Searching: "${a.query}"`;
+    case "read_file": return `Reading ${a.path}${a.start_line ? `:${a.start_line}-${a.end_line ?? ""}` : ""}`;
+    case "grep": return `Grep /${a.pattern}/${a.file_glob ? ` in ${a.file_glob}` : ""}`;
+    case "find_symbol": return `Finding symbol ${a.name}`;
+    case "list_files": return `Listing ${a.directory || "repository"}`;
+    case "scan_secrets": return "Scanning for hard-coded secrets";
+    case "run_tests": return `Running tests ${a.test_path ?? ""}`;
+    case "get_schema": return `Reading database schema${a.table_filter ? ` (${a.table_filter})` : ""}`;
+    case "validate_sql": return "Validating SQL against the schema";
+    default: return `${s.name}(${JSON.stringify(a)})`;
+  }
+}
+
+function useCopy() {
+  const [copied, setCopied] = useState(false);
+  const copy = (text: string) => {
+    navigator.clipboard.writeText(text).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
+  };
+  return { copied, copy };
+}
+
+function Markdown({ text, onCite }: { text: string; onCite: (t: FileTarget) => void }) {
+  return (
+    <div className="answer">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeHighlight]}
+        components={{
+          code({ className, children, ...props }) {
+            const raw = String(children).trim();
+            const m = !className && CITATION.exec(raw);
+            if (m) {
+              return (
+                <button className="citation" onClick={() => onCite({ path: m[1], start: +m[2], end: m[3] ? +m[3] : +m[2] })}>
+                  {raw}
+                </button>
+              );
+            }
+            return <code className={className} {...props}>{children}</code>;
+          },
+          pre({ children }) {
+            return <CodeBlock>{children}</CodeBlock>;
+          },
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}
+
+function CodeBlock({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const { copied, copy } = useCopy();
+  return (
+    <div className="code-block group relative my-3">
+      <Button
+        variant="secondary"
+        size="xs"
+        className="copy-btn absolute right-2 top-2 opacity-60 group-hover:opacity-100"
+        onClick={() => copy(ref.current?.innerText ?? "")}
+      >
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+      <pre ref={ref} className="overflow-x-auto rounded-lg border bg-code p-3.5 text-[13px] leading-relaxed">{children}</pre>
+    </div>
+  );
+}
+
+/** If the answer wraps one whole Markdown document in a ```markdown fence, return just that. */
+function extractDocument(answer: string): string {
+  // The document contains its own ``` blocks (install commands, examples), so take everything
+  // from the opening ```markdown line to the LAST closing fence, not the first one.
+  const open = answer.match(/^```(?:markdown|md)[^\n]*\n/m);
+  if (!open || open.index === undefined) return answer;
+  const start = open.index + open[0].length;
+  const end = answer.lastIndexOf("\n```");
+  if (end <= start) return answer;
+  const doc = answer.slice(start, end);
+  return doc.length > answer.length * 0.5 ? doc.trimEnd() + "\n" : answer;
+}
+
+function suggestFileName(answer: string, mode: Mode | undefined, repoName: string): string {
+  const doc = extractDocument(answer);
+  if (mode === "docs" && /^#\s+\S/m.test(doc) && /install|usage|getting started|setup/i.test(doc)) return "README.md";
+  const heading = doc.match(/^#{1,2}\s+(.+)$/m)?.[1];
+  const base = (heading ?? `${repoName}-${mode ?? "answer"}`).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return `${base.slice(0, 50) || "answer"}.md`;
+}
+
+/** Copy / download an answer as Markdown. */
+function AnswerActions({ turn, repoName }: { turn: Turn; repoName: string }) {
+  const { copied, copy } = useCopy();
+  const doc = extractDocument(turn.content);
+  const name = suggestFileName(turn.content, turn.mode, repoName);
+  return (
+    <div className="answer-actions mt-2 flex flex-wrap gap-1.5">
+      <Button variant="ghost" size="xs" onClick={() => copy(doc)}>
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy"}
+      </Button>
+      <Button
+        variant="ghost"
+        size="xs"
+        title={doc !== turn.content ? "Downloads the generated document only" : "Downloads the whole answer"}
+        onClick={() => {
+          const url = URL.createObjectURL(new Blob([doc], { type: "text/markdown" }));
+          const a = Object.assign(document.createElement("a"), { href: url, download: name });
+          a.click();
+          URL.revokeObjectURL(url);
+        }}
+      >
+        <Download />Download {name}
+      </Button>
+    </div>
+  );
+}
+
+/** What happened to each issue of a Find bugs answer: saved, already there, or not saved. */
+function FindingsNote({ info, onOpen }: { info: NonNullable<Turn["findingsAdded"]>; onOpen?: () => void }) {
+  const dup = info.duplicates?.length ?? 0;
+  const rejected = info.rejected ?? [];
+  const parts = [`${info.count} new issue${info.count === 1 ? "" : "s"} saved to Findings`];
+  if (info.unconfirmed) parts.push(`${info.unconfirmed} marked unconfirmed`);
+  if (dup) parts.push(`${dup} already in Findings`);
+  if (rejected.length) parts.push(`${rejected.length} not saved`);
+  return (
+    <div className="findings-saved mt-3 w-fit max-w-full rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-[13px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <ClipboardList className="h-4 w-4 text-primary" />
+        {parts.join(" · ")}
+        {onOpen && <Button variant="link" size="xs" className="link-btn h-auto p-0" onClick={onOpen}>Open Findings</Button>}
+      </div>
+      {rejected.length > 0 && (
+        <ul className="not-saved mt-1.5 list-disc space-y-0.5 pl-6 text-xs text-muted-foreground">
+          {rejected.map((r) => (
+            <li key={r.title}><strong className="text-foreground">{r.title}</strong>: not saved, {r.reason}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Opt-in for running the repository's code, shown in Tests mode. */
+function ExecutionBanner({ repo }: { repo: Repo }) {
+  const refresh = useRefresh();
+  const [confirming, setConfirming] = useState(false);
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) => api.setTestExecution(repo.id, enabled),
+    onSuccess: () => {
+      setConfirming(false);
+      refresh.repos();
+    },
+  });
+  const env = repo.test_env;
+  const error = toggle.error ? <Alert variant="destructive" className="mt-2">{(toggle.error as Error).message}</Alert> : null;
+
+  if (!repo.allow_execution) {
+    return (
+      <div className="exec-banner mb-2 rounded-lg border bg-secondary/60 px-3 py-2 text-[13px]">
+        {!confirming ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <FlaskConical className="h-4 w-4 text-primary" />
+            <span>Tests are generated but <strong>not run</strong> for this repository.</span>
+            <Button variant="outline" size="xs" onClick={() => setConfirming(true)}>Enable test execution…</Button>
+          </div>
+        ) : (
+          <div className="exec-confirm space-y-2">
+            <p>
+              <strong>Running tests executes this repository's code on your computer.</strong> It runs in a separate copy with its
+              own Python environment, a time limit and no access to your API keys, but it is not a full sandbox. Only enable this for
+              code you trust.
+            </p>
+            <div className="flex gap-2">
+              <Button size="xs" className="primary" disabled={toggle.isPending} onClick={() => toggle.mutate(true)}>
+                I trust this code, enable
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => setConfirming(false)}>Cancel</Button>
+            </div>
+          </div>
+        )}
+        {error}
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn("exec-banner mb-2 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-[13px]",
+      env?.status === "creating" && "border-warning/60", env?.status === "failed" && "border-destructive/60")}>
+      {env?.status === "creating" && <><Loader2 className="h-4 w-4 animate-spin" />Setting up test environment: {env.message}…</>}
+      {env?.status === "failed" && (
+        <>
+          <span>Test environment setup failed: {env.message}.</span>
+          <Button variant="outline" size="xs" disabled={toggle.isPending} onClick={() => toggle.mutate(true)}>Retry</Button>
+        </>
+      )}
+      {(!env || env.status === "ready") && (
+        <>
+          <FlaskConical className="h-4 w-4 text-primary" />
+          <span>Test execution is on: generated tests are run, and fixed if the test (not the code) is wrong.
+            {env?.message && env.message !== "Ready" && ` ${env.message}`}</span>
+        </>
+      )}
+      <Button variant="link" size="xs" className="link-btn h-auto p-0" disabled={toggle.isPending} onClick={() => toggle.mutate(false)}>
+        Turn off
+      </Button>
+      {error}
+    </div>
+  );
+}
+
+export default function ChatPanel({
+  repo,
+  turns,
+  setTurns,
+  onCite,
+  queued,
+  onQueuedConsumed,
+  openFile = null,
+  onShowFindings,
+}: {
+  repo: Repo;
+  turns: Turn[];
+  setTurns: (repoId: string, updater: (t: Turn[]) => Turn[]) => void;
+  onCite: (t: FileTarget) => void;
+  queued?: QueuedPrompt | null;
+  onQueuedConsumed?: () => void;
+  openFile?: string | null; // file currently shown in the code viewer
+  onShowFindings?: () => void;
+}) {
+  const repoId = repo.id;
+  const refresh = useRefresh();
+  const update = (fn: (t: Turn[]) => Turn[]) => setTurns(repoId, fn);
+  const [mode, setMode] = useState<Mode>("ask");
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  // Braces matter: newer browsers make scrollIntoView return a Promise, and React would
+  // treat any returned value as a cleanup function.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [turns]);
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const patchLast = (fn: (t: Turn) => Turn) =>
+    update((ts) => (ts.length && ts[ts.length - 1].role === "assistant" ? [...ts.slice(0, -1), fn(ts[ts.length - 1])] : ts));
+
+  // Requests handed over from other views (e.g. "Explain & fix" on a finding).
+  const handledRef = useRef<QueuedPrompt | null>(null);
+  useEffect(() => {
+    if (!queued || busy || handledRef.current === queued) return;
+    handledRef.current = queued; // StrictMode runs effects twice; send only once
+    setMode(queued.mode);
+    send(queued.text, queued.mode);
+    onQueuedConsumed?.();
+  }, [queued]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function send(text: string, useMode: Mode = mode) {
+    if (!text.trim() || busy) return;
+    const mode = useMode; // explicit: setMode() does not take effect until the next render
+    const history: ChatMessage[] = [
+      ...turns.filter((t) => !t.error && t.content).map((t) => ({ role: t.role, content: t.content })),
+      { role: "user", content: text.trim() },
+    ];
+    update((ts) => [
+      ...ts,
+      { role: "user", content: text.trim(), mode },
+      { role: "assistant", content: "", steps: [], pending: true, mode },
+    ]);
+    setInput("");
+    setBusy(true);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    // Tokens arrive hundreds per second; buffer them and repaint ~20x/s.
+    let buffered = "";
+    const flush = () => {
+      if (!buffered) return;
+      const chunk = buffered;
+      buffered = "";
+      patchLast((t) => ({ ...t, draft: (t.draft ?? "") + chunk }));
+    };
+    const timer = setInterval(flush, 50);
+    try {
+      await streamChat(repo.id, history.slice(-20), mode, (e: AgentEvent) => {
+        if (e.type === "token") {
+          buffered += e.text;
+          return;
+        }
+        if (e.type === "reset") {
+          buffered = "";
+          patchLast((t) => ({ ...t, draft: "" }));
+          return;
+        }
+        if (e.type === "answer") buffered = "";
+        if (e.type === "tool_call")
+          patchLast((t) => ({ ...t, steps: [...(t.steps ?? []), { name: e.name, args: e.args }] }));
+        else if (e.type === "tool_result")
+          patchLast((t) => {
+            const steps = [...(t.steps ?? [])];
+            if (steps.length) steps[steps.length - 1] = { ...steps[steps.length - 1], preview: e.preview };
+            return { ...t, steps };
+          });
+        else if (e.type === "answer") patchLast((t) => ({ ...t, content: e.content, draft: "" }));
+        else if (e.type === "test_run") patchLast((t) => ({ ...t, testRuns: [...(t.testRuns ?? []), e.run] }));
+        else if (e.type === "sql_check") patchLast((t) => ({ ...t, sqlChecks: [...(t.sqlChecks ?? []), e.check] }));
+        else if (e.type === "findings_added") {
+          patchLast((t) => ({
+            ...t,
+            findingsAdded: { count: e.count, titles: e.titles, unconfirmed: e.unconfirmed, duplicates: e.duplicates, rejected: e.rejected },
+          }));
+          refresh.findings(repo.id); // the Findings tab shows them straight away
+        } else if (e.type === "error") patchLast((t) => ({ ...t, error: e.message }));
+      }, ctrl.signal);
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") patchLast((t) => ({ ...t, error: (err as Error).message }));
+    } finally {
+      clearInterval(timer);
+      flush();
+      // If stopped mid-answer, keep what had streamed so far.
+      patchLast((t) => ({ ...t, pending: false, content: t.content || t.draft || "", draft: "" }));
+      setBusy(false);
+    }
+  }
+
+  const current = MODES.find((m) => m.id === mode)!;
+  const modeLabel = (m?: Mode) => MODES.find((x) => x.id === m)?.label;
+
+  return (
+    <div className="chat flex min-h-0 flex-1 flex-col">
+      <div className="messages flex-1 overflow-y-auto px-6 py-8">
+        {turns.length === 0 && (
+          <div className="empty-chat mx-auto mt-8 max-w-2xl text-center">
+            <div className="relative mx-auto mb-5 h-14 w-14">
+              <div className="absolute inset-0 rounded-2xl bg-neon-500/40 blur-xl" />
+              <div className="brand-gradient relative grid h-14 w-14 place-items-center rounded-2xl ring-1 ring-inset ring-white/20">
+                <Sparkles className="h-6 w-6 text-white" />
+              </div>
+            </div>
+            <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">What do you want to know about <span className="text-gradient">{repo.name}</span>?</h2>
+            <p className="mx-auto mt-2 max-w-lg text-sm text-muted-foreground">
+              RepoLens searches, greps and reads the code before answering, and cites exact lines you can click.
+            </p>
+            <div className="examples mt-7 grid gap-2.5 text-left sm:grid-cols-2">
+              {MODES.map((m) => {
+                const Icon = MODE_ICON[m.id];
+                return (
+                  <button
+                    key={m.id}
+                    className="group flex items-start gap-3 rounded-xl text-left border border-white/[0.07] bg-white/[0.02] p-3.5 text-sm transition-all hover:-translate-y-0.5 hover:border-neon-400/30 hover:bg-white/[0.04]"
+                    onClick={() => { setMode(m.id); send(m.examples[0], m.id); }}
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-neon-500/10 text-neon-300 ring-1 ring-inset ring-neon-400/20">
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="tag block text-xs font-semibold text-foreground">{m.label}</span>
+                      <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground group-hover:text-foreground/80">{m.examples[0]}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="mx-auto max-w-3xl space-y-7">
+          {turns.map((t, i) =>
+            t.role === "user" ? (
+              <div key={i} className="flex justify-end gap-3">
+                <div className="msg user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md border border-neon-400/20 bg-gradient-to-br from-neon-500/20 to-neon-500/10 px-4 py-2.5 shadow-lg shadow-black/20 [overflow-wrap:anywhere]">
+                  {t.mode && t.mode !== "ask" && <Badge className="tag mr-2 align-[1px]">{modeLabel(t.mode)}</Badge>}
+                  {t.content}
+                </div>
+              </div>
+            ) : (
+              <div key={i} className="flex gap-3.5">
+                <span className="brand-gradient mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg shadow-md shadow-neon-900/40 ring-1 ring-inset ring-white/20">
+                  <Bot className="h-4 w-4 text-white" />
+                </span>
+              <div className="msg assistant min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {!!t.steps?.length && (
+                  <details className="steps group/steps mb-3 w-fit max-w-full rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-1.5 text-xs text-muted-foreground" open={t.pending}>
+                    <summary className="flex cursor-pointer select-none items-center gap-1.5">
+                      {t.pending ? <Loader2 className="h-3.5 w-3.5 animate-spin text-neon-300" /> : <Search className="h-3.5 w-3.5" />}
+                      {t.pending ? "Working… " : "Explored "}
+                      {t.steps.length} step{t.steps.length > 1 ? "s" : ""}
+                    </summary>
+                    <ol className="mb-1 mt-2 space-y-1 border-l border-white/10 pl-3">
+                      {t.steps.map((s, j) => <li key={j} title={s.preview} className="truncate font-mono text-[11px]">{toolLabel(s)}</li>)}
+                    </ol>
+                  </details>
+                )}
+                {t.pending && !t.steps?.length && !t.draft && (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <span className="flex gap-1">
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-neon-300 [animation-delay:-0.3s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-neon-300 [animation-delay:-0.15s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-neon-300" />
+                    </span>
+                    Thinking
+                  </div>
+                )}
+                {!!t.testRuns?.length && <TestRunCard runs={t.testRuns} repoId={repo.id} onOpen={onCite} />}
+                {!!t.sqlChecks?.length && <SqlCheckCard checks={t.sqlChecks} />}
+                {t.content && <Markdown text={t.content} onCite={onCite} />}
+                {t.findingsAdded && <FindingsNote info={t.findingsAdded} onOpen={onShowFindings} />}
+                {t.content && !t.pending && <AnswerActions turn={t} repoName={repo.name} />}
+                {!t.content && t.draft && (
+                  <div className="streaming">
+                    <Markdown text={t.draft} onCite={onCite} />
+                  </div>
+                )}
+                {t.error && <Alert variant="destructive" className="mt-2">{t.error}</Alert>}
+              </div>
+              </div>
+            ),
+          )}
+        </div>
+        <div ref={endRef} />
+      </div>
+
+      <div className="composer px-4 pb-4 pt-1">
+       <div className="mx-auto max-w-3xl">
+        {mode === "tests" && <ExecutionBanner repo={repo} />}
+        {mode === "docs" && !busy && (
+          <div className="quick-actions mb-2 flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                send(
+                  "Generate a complete README.md for this repository: overview, features, architecture, " +
+                    "installation, configuration, usage examples and project structure. Base every statement " +
+                    "on the code. Return the README inside one ```markdown code block.",
+                  "docs",
+                )
+              }
+            >
+              <FileText />Generate README
+            </Button>
+            {openFile && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  send(
+                    `Write documentation for ${openFile}: add docstrings for every public function and class ` +
+                      "in the file's existing style, and a short Markdown overview of the module with a usage example.",
+                    "docs",
+                  )
+                }
+              >
+                <FileText />Document {openFile.split("/").pop()}
+              </Button>
+            )}
+          </div>
+        )}
+        <div className="input-row glass rounded-2xl p-2 shadow-2xl shadow-black/50 transition-colors focus-within:border-neon-400/40">
+          <Textarea
+            rows={2}
+            className="min-h-[56px] resize-none border-0 bg-transparent px-2.5 text-[14px] shadow-none focus-visible:ring-0"
+            placeholder={`${current.hint}…`}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                send(input);
+              }
+            }}
+          />
+          <div className="flex items-center gap-2 px-1 pt-1">
+            <div className="modes flex min-w-0 flex-1 flex-wrap items-center gap-1">
+              {MODES.map((m) => {
+                const Icon = MODE_ICON[m.id];
+                return (
+                  <button
+                    key={m.id}
+                    title={m.hint}
+                    onClick={() => setMode(m.id)}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-all",
+                      m.id === mode
+                        ? "active bg-neon-500/15 text-neon-200 ring-1 ring-inset ring-neon-400/30"
+                        : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="hidden h-3.5 w-3.5 2xl:block" />
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+            {turns.length > 0 && (
+              <Button variant="ghost" size="icon" className="clear h-8 w-8 text-muted-foreground" title="Clear chat" aria-label="Clear chat"
+                onClick={() => update(() => [])} disabled={busy}>
+                <Trash2 /><span className="sr-only">Clear chat</span>
+              </Button>
+            )}
+            {busy ? (
+              <Button className="primary h-8 rounded-lg px-3" variant="destructive" onClick={() => abortRef.current?.abort()}>
+                <Square className="fill-current" />Stop
+              </Button>
+            ) : (
+              <Button className="primary h-8 rounded-lg px-3" onClick={() => send(input)} disabled={!input.trim()}>
+                <ArrowUp />Send
+              </Button>
+            )}
+          </div>
+        </div>
+        <p className="mt-2 text-center text-[11px] text-muted-foreground/70">
+          Enter to send · Shift+Enter for a new line · Answers are grounded in this repository's code
+        </p>
+       </div>
+      </div>
+    </div>
+  );
+}
