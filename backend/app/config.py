@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     # Gemini free tier allows 30k embedding tokens/minute. 0 = no pacing (paid tier).
     embed_tokens_per_minute: int = 25_000
 
+    # --- search ranking (see app/services/ranking.py and eval/README.md) ---
+    search_ranker: str = "ltr"           # ltr (trained ML model) | ltr_ce (+ cross-encoder) | rerank | rrf
+    rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    rerank_candidates: int = 30          # how many hybrid-search results the reranker re-orders
+
     # --- API keys (only the ones for the providers you use) ---
     groq_api_key: str = ""
     gemini_api_key: str = ""
@@ -44,6 +49,14 @@ class Settings(BaseSettings):
     max_upload_mb: int = 100             # ZIP upload limit
     max_extracted_mb: int = 500          # ZIP bomb guard
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+
+    # --- password reset emails (optional; without SMTP_HOST the link is printed in the terminal) ---
+    app_url: str = "http://localhost:5173"   # where the frontend runs; reset links point here
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
 
 
 settings = Settings()

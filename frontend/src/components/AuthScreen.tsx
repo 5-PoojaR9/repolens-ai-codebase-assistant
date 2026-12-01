@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Bug, LogIn, UserPlus, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
+import { ArrowRight, Bug, KeyRound, LogIn, MailCheck, UserPlus, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import { keys } from "../queries";
 import { Logo } from "./brand";
@@ -21,7 +21,7 @@ const FEATURES = [
 /** Log in / sign up (route /login): brand story on the left, the form on the right. */
 export default function AuthScreen() {
   const qc = useQueryClient();
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -30,11 +30,28 @@ export default function AuthScreen() {
     mutationFn: () => (mode === "login" ? api.login(email, password) : api.register(name, email, password)),
     onSuccess: (user) => qc.setQueryData(keys.me, user),
   });
+  const forgot = useMutation({ mutationFn: () => api.forgotPassword(email) });
+
+  function switchMode(next: typeof mode) {
+    setMode(next);
+    submit.reset();
+    forgot.reset();
+  }
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    submit.mutate();
+    if (mode === "forgot") forgot.mutate();
+    else submit.mutate();
   }
+
+  const heading = {
+    login: { icon: LogIn, title: "Welcome back", text: "Log in to continue to your repositories." },
+    signup: { icon: UserPlus, title: "Create your account", text: "Start reviewing code in under a minute." },
+    forgot: { icon: KeyRound, title: "Reset your password", text: "Enter your account's email and we'll send you a link to choose a new password." },
+  }[mode];
+  const HeadingIcon = heading.icon;
+  const pending = mode === "forgot" ? forgot.isPending : submit.isPending;
+  const error = (mode === "forgot" ? forgot.error : submit.error) as Error | null;
 
   return (
     <div className="auth-page neon-backdrop grid min-h-full lg:grid-cols-[1.1fr_1fr]">
@@ -89,20 +106,34 @@ export default function AuthScreen() {
             <div className="neon-gradient h-1 w-full" />
             <CardHeader className="items-center p-7 pb-2 text-center">
               <span className="neon-gradient mb-3 grid h-12 w-12 place-items-center rounded-2xl shadow-lg shadow-neon-600/40 ring-1 ring-inset ring-white/20">
-                {mode === "login" ? <LogIn className="h-5 w-5 text-white" /> : <UserPlus className="h-5 w-5 text-white" />}
+                <HeadingIcon className="h-5 w-5 text-white" />
               </span>
-              <CardTitle className="text-2xl">{mode === "login" ? "Welcome back" : "Create your account"}</CardTitle>
-              <CardDescription>
-                {mode === "login" ? "Log in to continue to your repositories." : "Start reviewing code in under a minute."}
-              </CardDescription>
+              <CardTitle className="text-2xl">{heading.title}</CardTitle>
+              <CardDescription>{heading.text}</CardDescription>
             </CardHeader>
             <CardContent className="p-7 pt-4">
-              <Tabs value={mode} onValueChange={(v) => { setMode(v as typeof mode); submit.reset(); }}>
-                <TabsList className="tabs mb-5 w-full">
-                  <TabsTrigger value="login">Log in</TabsTrigger>
-                  <TabsTrigger value="signup">Sign up</TabsTrigger>
-                </TabsList>
-              </Tabs>
+              {mode !== "forgot" && (
+                <Tabs value={mode} onValueChange={(v) => switchMode(v as typeof mode)}>
+                  <TabsList className="tabs mb-5 w-full">
+                    <TabsTrigger value="login">Log in</TabsTrigger>
+                    <TabsTrigger value="signup">Sign up</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              )}
+              {mode === "forgot" && forgot.isSuccess ? (
+                <div className="flex flex-col gap-4">
+                  <Alert className="flex gap-2.5">
+                    <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-neon-300" />
+                    <span>
+                      {forgot.data.message} If no email server is set up, the link is shown in the
+                      backend terminal.
+                    </span>
+                  </Alert>
+                  <Button size="lg" variant="secondary" className="w-full" onClick={() => switchMode("login")}>
+                    Back to log in
+                  </Button>
+                </div>
+              ) : (
               <form className="flex flex-col gap-4" onSubmit={onSubmit}>
                 {mode === "signup" && (
                   <div className="grid gap-2">
@@ -115,8 +146,17 @@ export default function AuthScreen() {
                   <Input id="auth-email" type="email" placeholder="you@company.com" value={email}
                     onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
                 </div>
+                {mode !== "forgot" && (
                 <div className="grid gap-2">
-                  <Label htmlFor="auth-password">Password</Label>
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="auth-password">Password</Label>
+                    {mode === "login" && (
+                      <button type="button" className="text-xs font-medium text-accent-foreground hover:underline"
+                        onClick={() => switchMode("forgot")}>
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
                   <Input
                     id="auth-password"
                     type="password"
@@ -128,21 +168,23 @@ export default function AuthScreen() {
                     required
                   />
                 </div>
-                {submit.error && <Alert variant="destructive">{(submit.error as Error).message}</Alert>}
-                <Button size="lg" className="primary group mt-1 w-full" disabled={submit.isPending}>
-                  {submit.isPending ? "Please wait…" : mode === "login" ? "Log in" : "Create account"}
-                  {!submit.isPending && <ArrowRight className="transition-transform group-hover:translate-x-0.5" />}
+                )}
+                {error && <Alert variant="destructive">{error.message}</Alert>}
+                <Button size="lg" className="primary group mt-1 w-full" disabled={pending}>
+                  {pending ? "Please wait…" : { login: "Log in", signup: "Create account", forgot: "Send reset link" }[mode]}
+                  {!pending && <ArrowRight className="transition-transform group-hover:translate-x-0.5" />}
                 </Button>
               </form>
+              )}
             </CardContent>
           </Card>
           </div>
           <p className="text-center text-xs text-muted-foreground">
-            {mode === "login" ? "New here? " : "Already have an account? "}
+            {mode === "login" ? "New here? " : mode === "signup" ? "Already have an account? " : "Remembered it? "}
             <button
               type="button"
               className="font-medium text-accent-foreground hover:underline"
-              onClick={() => { setMode(mode === "login" ? "signup" : "login"); submit.reset(); }}
+              onClick={() => switchMode(mode === "login" ? "signup" : "login")}
             >
               {mode === "login" ? "Create an account" : "Log in instead"}
             </button>

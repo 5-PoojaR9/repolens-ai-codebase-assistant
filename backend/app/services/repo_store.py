@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -91,7 +92,7 @@ class RepoStore:
         path = self.repo_dir(repo_id) / "meta.json"
         if not path.exists():
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return _read_json(path)
 
     def update(self, repo_id: str, **fields) -> dict:
         with self._lock:
@@ -104,7 +105,7 @@ class RepoStore:
         repos = []
         for d in self.base.iterdir():
             if (d / "meta.json").exists():
-                repos.append(json.loads((d / "meta.json").read_text(encoding="utf-8")))
+                repos.append(_read_json(d / "meta.json"))
         return sorted(repos, key=lambda m: m["created_at"], reverse=True)
 
     def delete(self, repo_id: str) -> None:
@@ -119,9 +120,12 @@ class RepoStore:
 
     def _write(self, repo_id: str, meta: dict) -> None:
         path = self.repo_dir(repo_id) / "meta.json"
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_name(f"meta.{uuid.uuid4().hex[:8]}.tmp")
         tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        try:
+            _retry_locked(lambda: os.replace(tmp, path))
+        finally:
+            tmp.unlink(missing_ok=True)
 
     # ---------- ingestion ----------
     def clone_github(self, repo_id: str, url: str, branch: str | None) -> str | None:
@@ -193,7 +197,8 @@ class RepoStore:
         # If the archive wraps everything in one top-level folder, use that as the root.
         entries = [e for e in tmp.iterdir() if e.name != "__MACOSX"]
         root = entries[0] if len(entries) == 1 and entries[0].is_dir() else tmp
-        shutil.move(str(root), str(dest))
+        # Same volume, so a rename; retried because antivirus may still be scanning new files.
+        _retry_locked(lambda: os.rename(root, dest))
         shutil.rmtree(tmp, ignore_errors=True)
 
     # ---------- file access ----------
@@ -236,6 +241,26 @@ class RepoStore:
 
     def file_tree(self, repo_id: str) -> list[str]:
         return [rel for rel, _ in self.iter_source_files(repo_id)]
+
+
+def _retry_locked(fn, attempts: int = 50):
+    """Run fn, retrying while Windows reports the file as locked.
+
+    On Windows, replacing or opening meta.json fails with "Access is denied" if another
+    thread has it open at that instant (the UI polls it while ingestion writes progress).
+    The lock lasts microseconds, so a short retry always gets through.
+    """
+    for i in range(attempts):
+        try:
+            return fn()
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(0.01 * (i + 1) if i < 10 else 0.1)
+
+
+def _read_json(path: Path) -> dict:
+    return _retry_locked(lambda: json.loads(path.read_text(encoding="utf-8")))
 
 
 def _force_remove(func, path, _exc):

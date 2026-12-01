@@ -7,14 +7,25 @@ prompts into SQL. Every answer cites exact `file:line` locations that you can cl
 ## How it works (and why it's better than basic RAG)
 
 ```
-GitHub URL / ZIP ──► fetch ──► code-aware chunker ──► Gemini embeddings ──► ChromaDB
-                                (ast / tree-sitter)                         + BM25 index
+GitHub URL / ZIP ──► fetch ──► code-aware chunker ──► local embeddings ──► ChromaDB
+                                (ast / tree-sitter)    (HuggingFace MiniLM)  + BM25 index
                                                                                  │
-User question ──► Agent (Gemini function calling) ◄── tools ─────────────────────┘
-                     │   search_code · find_symbol · grep · read_file · list_files
+                                       learned ranker (ML, trained on labelled   │
+                                       questions) re-orders the hybrid results ◄─┘
+                                                                                 │
+User question ──► LangGraph agent (tool calling) ◄── tools ──────────────────────┘
+                     │   search_code · find_symbol · grep · read_file · list_files · ...
+                     ▼
+        polish answer ──► mode checks (SQL validation / save Findings)
                      ▼
               Grounded answer with clickable file:line citations (streamed over SSE)
 ```
+
+**Measured, not guessed.** On 72 hand-labelled questions over three real repositories (Python,
+Java), the learned ranker puts the right code first **67%** of the time, against 39% for plain
+hybrid search (cross-validated on repositories the model never saw). Answers from the full agent
+contain 98% of the expected facts, and every citation points at a real file and real lines. See
+[Evaluation](#evaluation).
 
 * **Code-aware chunking.** Python is split with `ast`, and 14 other languages with
   tree-sitter. Each chunk is a whole function, method or class, with exact line numbers.
@@ -22,9 +33,29 @@ User question ──► Agent (Gemini function calling) ◄── tools ──�
 * **Hybrid retrieval.** Vector search (ChromaDB) and BM25 keyword search are merged with
   Reciprocal Rank Fusion. The keyword search splits identifiers, so `getUserName` also
   matches `get`, `user` and `name`. Exact names and descriptive questions both work.
-* **Agentic tool use.** Instead of guessing from a single retrieval, the LLM searches,
-  greps for usages and reads the files it needs, then answers. You can watch each step in
-  the UI.
+* **Learned ranking (machine learning).** The ~30 hybrid results are re-ordered by a
+  logistic-regression model (scikit-learn) trained on hand-labelled questions. It combines 15
+  features: BM25 and vector scores and ranks, whether the function name or file name matches
+  the question, whether a chunk is a real definition, and whether it is a test or docs file
+  (these are pushed down unless the question asks about tests or docs). The weights are stored
+  as plain JSON (`backend/app/ml/ranker.json`), so serving needs no scikit-learn and no pickle,
+  and ranking adds about 1 ms. `SEARCH_RANKER` in `.env` switches between `ltr` (default),
+  `ltr_ce`, `rerank` and `rrf` (details in [Evaluation](#evaluation)).
+* **HuggingFace models, on the CPU.** Embeddings use `all-MiniLM-L6-v2`, and an optional
+  cross-encoder reranker uses `ms-marco-MiniLM-L-6-v2`. Both are downloaded from the
+  HuggingFace Hub once and run through ONNX, so PyTorch is not needed.
+* **Agent built with LangGraph.** Instead of guessing from a single retrieval, the LLM searches,
+  greps for usages and reads the files it needs, then answers. You can watch each step in the
+  UI. Two LangGraph state graphs (`backend/app/services/agent_graph.py`) run it:
+  - the *tool loop*: `agent -> tools -> agent ... -> answer`, with a `final_answer` node when
+    the tool budget is used up or the model keeps producing broken tool calls;
+  - the *chat workflow*: `investigate -> polish -> (SQL mode: check_sql) -> deliver ->
+    (Find bugs mode: save_findings)`.
+  Tokens are sent with LangGraph's stream writer, so answers still appear word by word.
+* **Answer clean-up (found by the evaluation).** Models often put the citation *inside* the code
+  block (`shop/api.py:12-16` as the first line of code), where it can't be clicked, and gpt-oss
+  sometimes leaks a raw tool call (`<|channel|>...`) into its answer. Both are fixed before the
+  answer is shown. This raised answers that cite the right file from 1/6 to 5/6.
 * **Findings from code reviews, the same for every language.** In *Find bugs* mode the agent
   picks the most important files, reads them, and calls a `scan_secrets` tool that checks
   every file (and `.env` and `*.pem` files) for hard-coded keys and passwords. When the answer
@@ -80,7 +111,7 @@ User question ──► Agent (Gemini function calling) ◄── tools ──�
   as for a repository that doesn't exist. Accounts live in SQLite (`data/app.db`). Passwords
   are stored only as salted `scrypt` hashes. Sessions use a random token in an httpOnly,
   SameSite=Lax cookie, and only its SHA-256 hash is stored. Changing your password logs out
-  your other sessions, and deleting your account deletes all your repositories. Repositories
+  your other sessions, and deleting your account deletes all your repositories. **Forgot password?** on the login page creates a one-time reset link (valid 30 minutes; only its hash is stored). It is emailed when SMTP is set up in `.env`, otherwise printed in the backend terminal. The reply is the same for unknown emails, so it can't be used to find out who has an account, and using the link logs out every other session. Repositories
   imported before accounts existed belong to the first account created.
 * **Task modes.** Ask, Explain, Find bugs, Docs, Tests and SQL. Each mode adds its own
   instructions to the prompt. For example, SQL mode first finds the repo's real schema.
@@ -96,7 +127,8 @@ User question ──► Agent (Gemini function calling) ◄── tools ──�
   answered in about 30 seconds.
 
 ## Tech stack
-Python 3.11+, FastAPI, Google Gemini (`google-genai`), ChromaDB, rank-bm25, tree-sitter,
+Python 3.11+, FastAPI, LangGraph, ChromaDB, rank-bm25, tree-sitter, HuggingFace models via
+fastembed/ONNX, scikit-learn (training only), Groq / Gemini / OpenAI-compatible LLMs,
 React 18 + TypeScript + Vite, Git.
 
 Frontend libraries:
@@ -139,6 +171,50 @@ cd backend
 .\.venv\Scripts\python -m pytest -q
 ```
 
+## Evaluation
+
+Two evaluations run against repositories you have imported (`click`, `demo-buggy-shop` and
+`VSM 1`). Results are written to `backend/eval/results/`.
+
+```powershell
+cd backend
+pip install -r requirements-dev.txt          # adds scikit-learn
+.\.venv\Scripts\python -m eval.retrieval           # code search quality (no API key needed)
+.\.venv\Scripts\python -m eval.retrieval --train   # ... and retrain app/ml/ranker.json
+.\.venv\Scripts\python -m eval.answers             # full agent answers, graded by an LLM judge
+```
+
+### 1. Code search (`eval/datasets/retrieval.json`)
+72 questions written by reading the code, each labelled with the function(s) that answer it.
+Most are plain English ("ask the user for a password without showing what they type"), some
+use code names, and some ask for tests or docs. The learned ranker is scored with
+**leave-one-repository-out cross-validation**: it is trained on two repositories and tested on
+the third, so these numbers are for code it has never seen.
+
+| `SEARCH_RANKER` | Method | Hit@1 | Hit@3 | Hit@5 | MRR@10 | Extra time per search |
+|---|---|---|---|---|---|---|
+| `rrf` | Hybrid search (BM25 + vectors, RRF) | 39% | 65% | 78% | 0.555 | 0 |
+| `rerank` | + HuggingFace cross-encoder | 42% | 68% | 81% | 0.559 | ~4.4 s |
+| **`ltr`** | **Learned ranker (default)** | **67%** | **81%** | **85%** | **0.746** | **~1 ms** |
+| `ltr_ce` | Learned ranker + cross-encoder features | 60% | 82% | 83% | 0.712 | ~4.4 s |
+
+Hit@k = share of questions with a correct chunk in the top k. The correct chunk is among the 30
+candidates for 93% of questions, so that is the ceiling for any reranker. The cross-encoder was
+trained on web search, not code, and on a laptop CPU it is slow. It helped a little on its own,
+but adding it to the learned ranker made results worse, so it is off by default.
+
+### 2. Full answers (`eval/datasets/answers.json`)
+The real agent (LangGraph workflow, tools, Groq) answers Ask, Explain and Find-bugs questions
+on all three repositories. An LLM judge checks each expected fact (written by reading the code),
+and a script checks that every `file:line` citation points at a real file and real lines.
+Find-bugs answers are graded from the chat text only, so nothing is saved to Findings.
+
+| Metric | Result |
+|---|---|
+| Expected facts stated | 98% (demo-buggy-shop bug review: 6 of 7 known bugs found) |
+| Answers citing the right file | 5 / 6 (1 / 6 before the answer clean-up above) |
+| Citations pointing at real files and lines | 100% |
+
 ## API
 | Method | Endpoint | Description |
 |---|---|---|
@@ -148,6 +224,7 @@ cd backend
 | DELETE | `/api/repos/{id}` | Delete a repo and its index |
 | GET | `/api/repos/{id}/tree` · `/file?path=` | Browse source files |
 | POST | `/api/auth/register` · `/api/auth/login` · `/api/auth/logout` | Sign up, log in, log out (session cookie) |
+| POST | `/api/auth/forgot-password` · GET/POST `/api/auth/reset-password` | Send a reset link · check it · set a new password with it |
 | GET / PATCH / DELETE | `/api/account` | Read, update (needs current password), delete own account and its repos |
 | GET | `/api/repos/{id}/findings` | Bugs saved from Find bugs reviews |
 | DELETE | `/api/repos/{id}/findings/{fid}` · `/findings` | Dismiss one finding · clear all |
@@ -167,4 +244,6 @@ cd backend
 - [ ] Phase 4b: Prisma, TypeORM and Sequelize models; validated sample data for dry runs
 - [x] Phase 5: streaming answers, incremental GitHub re-sync, downloadable docs (README / per-file)
 - [x] Multiple LLM providers (Groq, Gemini, Cerebras, OpenRouter, OpenAI, Ollama) and local embeddings
-- [ ] Later: git diff / PR review, evaluation harness, desktop app
+- [x] Evaluation: labelled code-search set with cross-validation, LLM-judged answer evaluation
+- [x] Learned search ranker (scikit-learn), HuggingFace reranker option, LangGraph agent
+- [ ] Later: git diff / PR review, JPA `@Entity` schema discovery for Java SQL mode, desktop app

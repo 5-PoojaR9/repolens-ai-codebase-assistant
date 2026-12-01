@@ -1,0 +1,90 @@
+{
+  "_about": "End-to-end questions for the whole agent. `must_cite`: files a good answer cites (any one counts). `facts`: statements a correct answer must contain, checked by an LLM judge. In bugs mode the facts are the known bugs, so the score is bug-detection recall. Facts were written by reading the code.",
+  "questions": [
+    {
+      "repo": "demo-buggy-shop",
+      "mode": "ask",
+      "q": "How is the password checked when a user logs in?",
+      "must_cite": [
+        "shop/api.py",
+        "shop/db.py"
+      ],
+      "facts": [
+        "login() loads the user with find_user(username)",
+        "the given password is hashed with hash_password, which uses MD5, and compared with the stored hash",
+        "it returns ok True with the user id on success and ok False otherwise"
+      ]
+    },
+    {
+      "repo": "demo-buggy-shop",
+      "mode": "bugs",
+      "q": "Find bugs in shop/",
+      "must_cite": [
+        "shop/api.py",
+        "shop/db.py"
+      ],
+      "facts": [
+        "SQL injection in find_user: the username is inserted into the SQL string with an f-string",
+        "passwords are hashed with MD5, which is too weak for passwords",
+        "command injection in export_report: the filename is put into a shell command run with shell=True",
+        "unsafe deserialization: restore_cart calls pickle.loads on data from a cookie",
+        "TLS certificate checking is turned off (verify=False) in fetch_exchange_rate",
+        "a live Stripe secret key is hard-coded in shop/api.py",
+        "order_total returns the undefined name totl, so it raises NameError"
+      ]
+    },
+    {
+      "repo": "click",
+      "mode": "ask",
+      "q": "How does click decide which pager program to use?",
+      "must_cite": [
+        "src/click/_termui_impl.py"
+      ],
+      "facts": [
+        "if stdin or stdout is not a terminal, the text is written out without a pager",
+        "the PAGER environment variable is used when it is set",
+        "otherwise it uses less, or more on Windows",
+        "TERM set to dumb or emacs disables paging"
+      ]
+    },
+    {
+      "repo": "click",
+      "mode": "explain",
+      "q": "Explain Context.lookup_default",
+      "must_cite": [
+        "src/click/core.py"
+      ],
+      "facts": [
+        "it looks up the parameter name in the context's default_map",
+        "it returns None when default_map has no entry for the name",
+        "if the value is callable and call is True, it calls it and returns the result"
+      ]
+    },
+    {
+      "repo": "VSM 1",
+      "mode": "ask",
+      "q": "How are user passwords stored in this app?",
+      "must_cite": [
+        "vehicle_management/customerapi/customerapi/src/main/java/com/example/customerapi/config/SecurityConfig.java",
+        "vehicle_management/customerapi/customerapi/src/main/java/com/example/customerapi/controller/AuthController.java"
+      ],
+      "facts": [
+        "a BCryptPasswordEncoder bean is defined in SecurityConfig",
+        "registerUser encodes the password with passwordEncoder.encode before saving the user"
+      ]
+    },
+    {
+      "repo": "VSM 1",
+      "mode": "ask",
+      "q": "What happens when an admin schedules a service for a vehicle?",
+      "must_cite": [
+        "vehicle_management/customerapi/customerapi/src/main/java/com/example/customerapi/controller/AdminController.java"
+      ],
+      "facts": [
+        "the full vehicle is loaded using the vehicle id from the form",
+        "a new service record is saved with serviceRecordService.addRecord",
+        "the admin is redirected back to /admin/schedule with a success message"
+      ]
+    }
+  ]
+}

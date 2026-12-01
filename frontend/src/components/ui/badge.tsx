@@ -13,6 +13,7 @@ const badgeVariants = cva(
         success: "border-transparent bg-success/15 text-success",
         warning: "border-transparent bg-warning/15 text-warning",
         destructive: "border-transparent bg-destructive/15 text-destructive",
+        critical: "border-transparent bg-fuchsia-500/20 uppercase tracking-wide text-fuchsia-300",
         high: "border-transparent bg-destructive/20 uppercase tracking-wide text-destructive",
         medium: "border-transparent bg-warning/20 uppercase tracking-wide text-warning",
         low: "border-transparent bg-sky-500/15 uppercase tracking-wide text-sky-400",

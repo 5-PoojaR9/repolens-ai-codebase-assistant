@@ -10,6 +10,7 @@ import { api, Repo, setSignedOutHandler, User } from "./api";
 import { keys, useHealth, useMe, useRefresh, useRepos, useTree } from "./queries";
 import AccountPanel from "./components/AccountPanel";
 import AuthScreen from "./components/AuthScreen";
+import ResetPasswordScreen from "./components/ResetPasswordScreen";
 import Sidebar from "./components/Sidebar";
 import ChatPanel, { QueuedPrompt, Turn } from "./components/ChatPanel";
 import FindingsPanel from "./components/FindingsPanel";
@@ -51,7 +52,7 @@ function readLastRepo(userId: string): string | null {
   }
 }
 
-/** Routes: /login, /repos, /repos/:repoId/:tab. Anything else goes to the right home. */
+/** Routes: /login, /reset-password, /repos, /repos/:repoId/:tab. Anything else goes to the right home. */
 export default function App() {
   const qc = useQueryClient();
   const me = useMe();
@@ -89,6 +90,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={user ? <Navigate to={from || "/repos"} replace /> : <AuthScreen />} />
+      <Route path="/reset-password" element={<ResetPasswordScreen />} />
       <Route
         path="/repos/:repoId?/:tab?"
         element={user ? <Workspace user={user} key={user.id} /> : <Navigate to="/login" replace state={{ from: location.pathname }} />}

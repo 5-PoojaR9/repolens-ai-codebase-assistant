@@ -116,7 +116,7 @@ def test_ai_findings_are_saved_validated_and_deduplicated(repo):
     assert [f["title"] for f in added] == ["Password compared in plain text"]
     assert out["rejected"] == [{"title": "Made-up file", "reason": "no matching file in the repository"}]
     f = added[0]
-    assert f["tool"] == "ai" and f["severity"] == "high" and f["path"] == "app/core.py"  # path resolved
+    assert f["tool"] == "ai" and f["severity"] == "critical" and f["path"] == "app/core.py"  # path resolved, severity kept
     assert f["confidence"] == "verified"
     # asking again does not duplicate it, and says so
     again = extract_ai_findings(REVIEW, ExtractingProvider(items), manager, rid)
@@ -125,7 +125,8 @@ def test_ai_findings_are_saved_validated_and_deduplicated(repo):
 
     combined = manager.combined(rid)
     assert [x["tool"] for x in combined["findings"]] == ["ai"]
-    assert combined["summary"] == {"high": 1, "medium": 0, "low": 0, "total": 1, "by_category": {"security": 1}}
+    # the duplicate in the second review says "high", and saved findings follow the latest review
+    assert combined["summary"] == {"critical": 0, "high": 1, "medium": 0, "low": 0, "total": 1, "by_category": {"security": 1}}
     assert manager.dismiss_ai_finding(rid, f["id"]) and manager.combined(rid)["summary"]["total"] == 0
     extract_ai_findings(REVIEW, ExtractingProvider(items[:1]), manager, rid)
     assert manager.clear(rid) == 1 and manager.combined(rid)["findings"] == []

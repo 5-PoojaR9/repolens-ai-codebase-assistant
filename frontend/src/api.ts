@@ -102,7 +102,7 @@ async function check<T>(res: Response): Promise<T> {
   return res.status === 204 ? (undefined as T) : res.json();
 }
 
-export type Severity = "high" | "medium" | "low";
+export type Severity = "critical" | "high" | "medium" | "low";
 
 export interface Finding {
   id: string;
@@ -122,7 +122,7 @@ export interface Finding {
 }
 
 export interface AnalysisReport {
-  summary: { high: number; medium: number; low: number; total: number; by_category: Record<string, number> };
+  summary: { critical?: number; high: number; medium: number; low: number; total: number; by_category: Record<string, number> };
   findings: Finding[];
 }
 
@@ -187,6 +187,12 @@ export const api = {
   login: (email: string, password: string) =>
     fetch("/api/auth/login", json("POST", { email, password })).then(check<User>),
   logout: () => fetch("/api/auth/logout", { method: "POST" }).then(check<void>),
+  forgotPassword: (email: string) =>
+    fetch("/api/auth/forgot-password", json("POST", { email })).then(check<{ message: string }>),
+  checkResetLink: (token: string) =>
+    fetch(`/api/auth/reset-password?token=${encodeURIComponent(token)}`).then(check<{ valid: boolean }>),
+  resetPassword: (token: string, password: string) =>
+    fetch("/api/auth/reset-password", json("POST", { token, password })).then(check<User>),
   updateAccount: (changes: { current_password: string; name?: string; email?: string; new_password?: string }) =>
     fetch("/api/account", json("PATCH", changes)).then(check<User>),
   deleteAccount: (password: string) =>

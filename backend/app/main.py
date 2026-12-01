@@ -18,6 +18,7 @@ from app.config import settings
 from app.services.agent import run_chat
 from app.services.analysis import AnalysisManager
 from app.services.auth import SESSION_SECONDS, AuthError, UserStore
+from app.services.mailer import send_password_reset
 from app.services.sqlschema import SchemaManager, validate_sql
 from app.services.sync import sync_repo
 from app.services.testrunner import ExecutionDisabled, TestRunner
@@ -208,6 +209,48 @@ def register(req: RegisterRequest, response: Response):
 def login(req: LoginRequest, response: Response):
     try:
         user = users.authenticate(req.email, req.password)
+    except AuthError as e:
+        raise _auth_error(e) from e
+    return _start_session(response, user)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(max_length=200)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+FORGOT_MESSAGE = ("If an account exists for that email, a password reset link has been sent. "
+                  "It works once and expires in 30 minutes.")
+
+
+@app.post("/api/auth/forgot-password")
+def forgot_password(req: ForgotPasswordRequest):
+    """Send a one-time reset link. The reply is the same whether or not the email has an
+    account (so this can't be used to find out who has one), and the email is sent in the
+    background (so the response time doesn't give it away either)."""
+    created = users.create_reset(req.email)
+    if created:
+        user, token = created
+        threading.Thread(target=send_password_reset, args=(user["email"], user["name"], token),
+                         daemon=True).start()
+    return {"message": FORGOT_MESSAGE}
+
+
+@app.get("/api/auth/reset-password")
+def check_reset_link(token: str = ""):
+    """Lets the reset page say "this link has expired" before the user types a new password."""
+    return {"valid": users.reset_is_valid(token)}
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(req: ResetPasswordRequest, response: Response):
+    """Set a new password with a reset link, log out every old session, and log in."""
+    try:
+        user = users.reset_password(req.token, req.password)
     except AuthError as e:
         raise _auth_error(e) from e
     return _start_session(response, user)

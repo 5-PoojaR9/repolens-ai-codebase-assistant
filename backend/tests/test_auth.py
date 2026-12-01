@@ -127,3 +127,84 @@ def test_deleting_an_account_deletes_its_repositories(env):
     assert abc.request("DELETE", "/api/account", json={"password": "secret-pass-1"}).status_code == 204
     assert store.get(a["id"]) is None          # abc's repo removed
     assert store.get(x["id"]) is not None      # xyz untouched
+
+
+# ------------------------------------------------------------------ forgot password
+@pytest.fixture
+def outbox(monkeypatch):
+    """Capture reset emails instead of sending them (and run the sender synchronously)."""
+    sent = []
+
+    class NowThread:
+        def __init__(self, target, args, daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(main.threading, "Thread", NowThread)
+    monkeypatch.setattr(main, "send_password_reset", lambda email, name, token: sent.append((email, token)))
+    return sent
+
+
+def test_forgot_password_resets_and_logs_out_everywhere(env, outbox):
+    old = client()
+    signup(old)
+    assert old.get("/api/account").status_code == 200
+    c = client()
+    r = c.post("/api/auth/forgot-password", json={"email": " ABC@example.com "})
+    assert r.status_code == 200 and "If an account exists" in r.json()["message"]
+    (email, token), = outbox
+    assert email == "abc@example.com"
+    assert c.get("/api/auth/reset-password", params={"token": token}).json() == {"valid": True}
+    # too short: refused, and the link still works afterwards
+    assert c.post("/api/auth/reset-password", json={"token": token, "password": "short"}).status_code == 400
+    r = c.post("/api/auth/reset-password", json={"token": token, "password": "brand-new-pass-2"})
+    assert r.status_code == 200 and r.json()["email"] == "abc@example.com"
+    assert c.get("/api/account").status_code == 200            # logged in by the reset
+    assert old.get("/api/account").status_code == 401          # old sessions are logged out
+    assert c.post("/api/auth/login", json={"email": "abc@example.com", "password": "secret-pass-1"}).status_code == 401
+    assert c.post("/api/auth/login", json={"email": "abc@example.com", "password": "brand-new-pass-2"}).status_code == 200
+    # the link works only once
+    assert c.get("/api/auth/reset-password", params={"token": token}).json() == {"valid": False}
+    again = c.post("/api/auth/reset-password", json={"token": token, "password": "another-pass-3"})
+    assert again.status_code == 400 and "expired" in again.json()["detail"]
+
+
+def test_forgot_password_does_not_reveal_accounts(env, outbox):
+    c = client()
+    signup(c)
+    known = c.post("/api/auth/forgot-password", json={"email": "abc@example.com"})
+    unknown = c.post("/api/auth/forgot-password", json={"email": "nobody@example.com"})
+    invalid = c.post("/api/auth/forgot-password", json={"email": "not-an-email"})
+    assert known.status_code == unknown.status_code == invalid.status_code == 200
+    assert known.json() == unknown.json() == invalid.json()
+    assert [e for e, _ in outbox] == ["abc@example.com"]      # only the real account got an email
+
+
+def test_reset_links_expire_and_are_rate_limited(env, outbox, monkeypatch):
+    from app.services import auth
+
+    c = client()
+    signup(c)
+    for _ in range(5):
+        c.post("/api/auth/forgot-password", json={"email": "abc@example.com"})
+    assert len(outbox) == auth.RESET_LIMIT                    # no inbox flooding
+    token = outbox[0][1]
+    now = auth.time.time()
+    monkeypatch.setattr(auth.time, "time", lambda: now + auth.RESET_SECONDS + 1)
+    assert c.get("/api/auth/reset-password", params={"token": token}).json() == {"valid": False}
+    r = c.post("/api/auth/reset-password", json={"token": token, "password": "brand-new-pass-2"})
+    assert r.status_code == 400
+    assert c.get("/api/auth/reset-password", params={"token": "made-up"}).json() == {"valid": False}
+
+
+def test_reset_email_falls_back_to_the_terminal(monkeypatch, caplog):
+    from app.services import mailer
+
+    monkeypatch.setattr(mailer.settings, "smtp_host", "")
+    monkeypatch.setattr(mailer.settings, "app_url", "http://localhost:5173/")
+    with caplog.at_level("WARNING", logger="repolens.mail"):
+        mailer.send_password_reset("abc@example.com", "Abc", "tok123")
+    assert "http://localhost:5173/reset-password?token=tok123" in caplog.text
+    assert "abc@example.com" not in caplog.text and "ab***@example.com" in caplog.text

@@ -1,0 +1,1021 @@
+{
+  "_about": "Hand-labelled code-search questions. A result counts as correct when its file matches `path` and (if given) its symbol is one of `symbols` (method names may be written as Class.method or just method). `style` is 'natural' (plain English, no code names) or 'identifier' (mentions a code name). A `path` starting with / is relative to the repository root instead of `prefix`.",
+  "repos": {
+    "click": {
+      "prefix": "src/click/",
+      "questions": [
+        {
+          "q": "where is the estimated time remaining of the progress bar computed",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "_termui_impl.py",
+              "symbols": [
+                "ProgressBar.eta",
+                "ProgressBar.format_eta",
+                "ProgressBar.time_per_iteration"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "how does it turn strings like yes, on or 0 into a boolean",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "types.py",
+              "symbols": [
+                "BoolParamType.str_to_bool",
+                "BoolParamType.convert"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "suggest similar option names when the user mistypes an option",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "parser.py",
+              "symbols": [
+                "_OptionParser._match_long_opt"
+              ]
+            },
+            {
+              "path": "exceptions.py",
+              "symbols": [
+                "_format_possibilities",
+                "NoSuchOption.__init__",
+                "NoSuchOption.format_message"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "read an environment variable to get the value of an option",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "core.py",
+              "symbols": [
+                "Parameter.resolve_envvar_value",
+                "Parameter.value_from_envvar",
+                "Option.resolve_envvar_value",
+                "Option.value_from_envvar"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "which pager program is used to show long output, like less or more",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "_termui_impl.py",
+              "symbols": [
+                "_resolve_pager_command",
+                "get_pager_file",
+                "_pipepager",
+                "_pager_contextmanager"
+              ]
+            },
+            {
+              "path": "termui.py",
+              "symbols": [
+                "echo_via_pager",
+                "get_pager_file"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "open the user's text editor so they can write a message",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "_termui_impl.py",
+              "symbols": [
+                "Editor.edit",
+                "Editor.get_editor",
+                "Editor.edit_files"
+              ]
+            },
+            {
+              "path": "termui.py",
+              "symbols": [
+                "edit"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "check that the installed bash version is new enough for shell completion",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shell_completion.py",
+              "symbols": [
+                "BashComplete._check_version"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "split a command line string into separate arguments the way a shell does",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shell_completion.py",
+              "symbols": [
+                "split_arg_string"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "remove ANSI colour escape codes from text",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "_compat.py",
+              "symbols": [
+                "strip_ansi",
+                "should_strip_ansi"
+              ]
+            },
+            {
+              "path": "termui.py",
+              "symbols": [
+                "unstyle"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "print text in colour, bold or underlined in the terminal",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "termui.py",
+              "symbols": [
+                "style",
+                "secho",
+                "_interpret_color"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "ask the user for a password without showing what they type",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "termui.py",
+              "symbols": [
+                "prompt",
+                "hidden_prompt_func",
+                "_mask_hidden_input"
+              ]
+            },
+            {
+              "path": "decorators.py",
+              "symbols": [
+                "password_option"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "ask the user a yes or no question",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "termui.py",
+              "symbols": [
+                "confirm"
+              ]
+            },
+            {
+              "path": "decorators.py",
+              "symbols": [
+                "confirmation_option"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "folder where an application should store its config files on Windows, macOS and Linux",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "utils.py",
+              "symbols": [
+                "get_app_dir"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "a file that is only opened when it is first used",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "utils.py",
+              "symbols": [
+                "_LazyFile",
+                "_LazyFile.open",
+                "_LazyFile.__init__"
+              ]
+            },
+            {
+              "path": "types.py",
+              "symbols": [
+                "File.resolve_lazy_flag",
+                "File.convert"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "write to a temporary file and replace the real file when closed",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "_compat.py",
+              "symbols": [
+                "_AtomicFile",
+                "_AtomicFile.close",
+                "_AtomicFile.__init__",
+                "open_stream"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "run a command in tests and capture its output and exit code",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "testing.py",
+              "symbols": [
+                "CliRunner",
+                "CliRunner.invoke",
+                "Result",
+                "Result.__init__",
+                "Result.output"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "create a temporary working directory for a test and change into it",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "testing.py",
+              "symbols": [
+                "CliRunner.isolated_filesystem"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "how a group finds which subcommand to run from the arguments",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "core.py",
+              "symbols": [
+                "Group.resolve_command",
+                "Group.get_command"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "decorator that passes the context to the command function",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "decorators.py",
+              "symbols": [
+                "pass_context",
+                "pass_obj",
+                "make_pass_decorator"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "add an option that prints the program's version and exits",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "decorators.py",
+              "symbols": [
+                "version_option",
+                "custom_version_option"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "keep a number inside a minimum and maximum, clamping it if asked",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "types.py",
+              "symbols": [
+                "_NumberRangeBase.convert",
+                "_NumberRangeBase._clamp",
+                "IntRange._clamp",
+                "FloatRange._clamp",
+                "_NumberRangeBase"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "parse a date written in one of several formats",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "types.py",
+              "symbols": [
+                "DateTime.convert",
+                "DateTime._try_to_convert_date",
+                "DateTime"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "let users pick from a fixed list of values, ignoring upper or lower case",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "types.py",
+              "symbols": [
+                "Choice.normalize_choice",
+                "Choice.convert",
+                "Choice._normalized_mapping",
+                "Choice"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "print help as two columns of terms and their descriptions",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "formatting.py",
+              "symbols": [
+                "HelpFormatter.write_dl",
+                "measure_table",
+                "iter_rows"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "show a usage error with a hint to try --help",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "exceptions.py",
+              "symbols": [
+                "UsageError.show"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "keep track of the currently active context for the running thread",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "globals.py",
+              "symbols": [
+                "get_current_context",
+                "push_context",
+                "pop_context"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "warn the user that a command is deprecated",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "core.py",
+              "symbols": [
+                "_format_deprecated_label",
+                "_format_deprecated_suffix",
+                "Command.invoke"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "read a single key press from the keyboard",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "termui.py",
+              "symbols": [
+                "getchar",
+                "raw_terminal"
+              ]
+            },
+            {
+              "path": "_termui_impl.py",
+              "symbols": [
+                "_translate_ch_to_exc"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "open a URL or a file with the default application",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "termui.py",
+              "symbols": [
+                "launch"
+              ]
+            },
+            {
+              "path": "_termui_impl.py",
+              "symbols": [
+                "open_url"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "write unicode text to the Windows console",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "_winconsole.py",
+              "symbols": [
+                "_get_windows_console_stream",
+                "_WindowsConsoleWriter.write",
+                "_WindowsConsoleWriter",
+                "ConsoleStream.write"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "lookup_default default_map",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "core.py",
+              "symbols": [
+                "Context.lookup_default",
+                "Context._default_map_has"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "ParameterSource of a parameter value",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "core.py",
+              "symbols": [
+                "ParameterSource",
+                "Context.get_parameter_source",
+                "Context.set_parameter_source"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "what does make_context do",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "core.py",
+              "symbols": [
+                "Command.make_context"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "HelpFormatter write_usage",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "formatting.py",
+              "symbols": [
+                "HelpFormatter.write_usage"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "how does CompletionItem work",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "shell_completion.py",
+              "symbols": [
+                "CompletionItem",
+                "CompletionItem.__init__"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "where are the tests for the progress bar",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "/tests/test_termui.py"
+            }
+          ]
+        },
+        {
+          "q": "tests for the Choice parameter type",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "/tests/test_types/test_Choice.py"
+            }
+          ]
+        },
+        {
+          "q": "documentation about testing click applications",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "/docs/testing.md"
+            }
+          ]
+        },
+        {
+          "q": "docs that explain boolean flag options",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "/docs/options.md"
+            }
+          ]
+        },
+        {
+          "q": "documentation on how shell completion is set up",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "/docs/shell-completion.md"
+            }
+          ]
+        }
+      ]
+    },
+    "demo-buggy-shop": {
+      "prefix": "",
+      "questions": [
+        {
+          "q": "how is the user's password hashed",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/db.py",
+              "symbols": [
+                "hash_password"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "calculate the total price of an order",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/db.py",
+              "symbols": [
+                "order_total"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "look up a user in the database by their name",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/db.py",
+              "symbols": [
+                "find_user"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "check the username and password when someone signs in",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/api.py",
+              "symbols": [
+                "login"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "compress a report so it can be downloaded",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/api.py",
+              "symbols": [
+                "export_report"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "load the saved shopping cart from the cookie",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/api.py",
+              "symbols": [
+                "restore_cart"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "get the currency exchange rate from an external service",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/api.py",
+              "symbols": [
+                "fetch_exchange_rate"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "open the sqlite database connection",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "shop/db.py",
+              "symbols": [
+                "connect"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "is there a test for password hashing",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "tests/test_db.py"
+            }
+          ]
+        }
+      ]
+    },
+    "VSM 1": {
+      "prefix": "vehicle_management/customerapi/customerapi/",
+      "questions": [
+        {
+          "q": "how are passwords encrypted before saving",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/config/SecurityConfig.java",
+              "symbols": [
+                "SecurityConfig.passwordEncoder"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "which pages need the user to be logged in",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/config/SecurityConfig.java",
+              "symbols": [
+                "SecurityConfig.filterChain",
+                "SecurityConfig"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "load a user by username for Spring Security authentication",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/service/MyUserDetailsService.java",
+              "symbols": [
+                "MyUserDetailsService.loadUserByUsername"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "sign up a new user account",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/AuthController.java",
+              "symbols": [
+                "AuthController.registerUser"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/controller/UserController.java",
+              "symbols": [
+                "UserController.registerUser",
+                "UserController.createUser"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "handle the login form when it is submitted",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/LoginController.java",
+              "symbols": [
+                "LoginController.processLogin"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "book a vehicle in for a service appointment",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/AdminController.java",
+              "symbols": [
+                "AdminController.scheduleService",
+                "AdminController.showScheduleForm"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "take the payment for a finished service",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/AdminController.java",
+              "symbols": [
+                "AdminController.processPayment"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "send the vehicle back to the customer after the service",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/AdminController.java",
+              "symbols": [
+                "AdminController.dispatchVehicle"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "print the bill for a service",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/ServiceAdvisorController.java",
+              "symbols": [
+                "ServiceAdvisorController.printInvoice"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/controller/ServiceRecordController.java",
+              "symbols": [
+                "ServiceRecordController.showInvoice"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "mark a service as completed after adding the parts used",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/service/ServiceRecordService.java",
+              "symbols": [
+                "ServiceRecordService.addItemsAndComplete"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/controller/ServiceAdvisorController.java",
+              "symbols": [
+                "ServiceAdvisorController.completeService"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "find service records that have a given status",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/repository/ServiceRecordRepository.java",
+              "symbols": [
+                "ServiceRecordRepository.findByStatus"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/service/ServiceRecordService.java",
+              "symbols": [
+                "ServiceRecordService.getRecordsByStatus"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "list all the cars that belong to one customer",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/repository/VehicleRepository.java",
+              "symbols": [
+                "VehicleRepository.findByCustomerId"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/controller/CustomerViewController.java",
+              "symbols": [
+                "CustomerViewController.getCustomerVehicles"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "how many of each item were used in a service",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/service/ServiceRecordItemService.java",
+              "symbols": [
+                "ServiceRecordItemService.getItemQuantities"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "add a vehicle using the customer web form",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/CustomerViewController.java",
+              "symbols": [
+                "CustomerViewController.addVehicleFromForm"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "change the price of a service item",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/ServiceItemController.java",
+              "symbols": [
+                "ServiceItemController.updateItem"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/service/ServiceItemService.java",
+              "symbols": [
+                "ServiceItemService.updateItem"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "remove a service record",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/ServiceRecordController.java",
+              "symbols": [
+                "ServiceRecordController.deleteRecord"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/service/ServiceRecordService.java",
+              "symbols": [
+                "ServiceRecordService.deleteRecord"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "which libraries and Spring Boot version does the project use",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "pom.xml"
+            }
+          ]
+        },
+        {
+          "q": "show the admin dashboard page",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/ViewController.java",
+              "symbols": [
+                "ViewController.adminDasboard"
+              ]
+            },
+            {
+              "path": "src/main/resources/templates/admin_dashboard.html"
+            }
+          ]
+        },
+        {
+          "q": "what fields does a customer have",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/model/Customer.java",
+              "symbols": [
+                "Customer"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "ServiceRecordItemRepository findByServiceRecord",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/repository/ServiceRecordItemRepository.java",
+              "symbols": [
+                "ServiceRecordItemRepository.findByServiceRecord"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "what does getAllCustomers return",
+          "style": "identifier",
+          "gold": [
+            {
+              "path": "src/main/java/com/example/customerapi/controller/CustomerController.java",
+              "symbols": [
+                "CustomerController.getAllCustomers"
+              ]
+            },
+            {
+              "path": "src/main/java/com/example/customerapi/service/CustomerService.java",
+              "symbols": [
+                "CustomerService.getAllCustomers"
+              ]
+            }
+          ]
+        },
+        {
+          "q": "does the project have any unit tests",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "src/test/java/com/example/customerapi/CustomerApiApplicationTests.java"
+            }
+          ]
+        },
+        {
+          "q": "what does the README say",
+          "style": "natural",
+          "gold": [
+            {
+              "path": "/vehicle_management/README.md"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

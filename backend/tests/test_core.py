@@ -454,3 +454,32 @@ def test_missing_key_gives_helpful_error(monkeypatch):
     monkeypatch.setattr(llm.settings, "groq_api_key", "")
     with pytest.raises(llm.LLMConfigError, match="console.groq.com"):
         llm.OpenAICompatibleChat("groq", llm.CHAT_PRESETS["groq"])
+
+
+def test_progress_updates_survive_concurrent_reads(tmp_path):
+    """Windows: saving meta.json while the UI reads it used to fail with 'Access is denied'."""
+    import threading
+
+    store = rs.RepoStore(tmp_path)
+    repo_id = store.create("x", "zip", "x.zip")["id"]
+    errors, done = [], threading.Event()
+
+    def poll():
+        while not done.is_set():
+            try:
+                store.get(repo_id)
+                store.list()
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+    t = threading.Thread(target=poll)
+    t.start()
+    try:
+        for i in range(500):
+            store.update(repo_id, progress=i % 100)
+    finally:
+        done.set()
+        t.join()
+    assert errors == []
+    assert store.get(repo_id)["progress"] == 99
+    assert [p.name for p in store.repo_dir(repo_id).iterdir()] == ["meta.json"]

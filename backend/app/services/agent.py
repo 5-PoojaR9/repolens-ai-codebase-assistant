@@ -9,6 +9,7 @@ import re
 from typing import Iterator
 
 from app.config import settings
+from app.services.agent_graph import build_chat_workflow, stream_workflow
 from app.services.analysis import AnalysisManager, scan_secrets, secrets_for_agent
 from app.services.indexer import IndexManager
 from app.services.llm import LLMProvider, Message, ToolSpec
@@ -366,40 +367,55 @@ def run_chat(
     runner: TestRunner | None = None,
     schemas: SchemaManager | None = None,
 ) -> Iterator[dict]:
+    """Answer one chat message. The steps run as a LangGraph workflow (agent_graph.py):
+    investigate (the tool-using agent) -> polish the answer -> mode-specific checks."""
     tools = RepoTools(meta["id"], store, indexes, provider, analysis, runner, schemas)
     system = build_system_prompt(meta, store.file_tree(meta["id"]), mode)
     validated: dict[str, dict] = {}  # normalised SQL -> result, for queries the agent validated
-    for event in provider.run_agent(system, history, TOOLS, tools.execute, settings.max_agent_steps):
-        if event["type"] == "answer":
-            event["content"] = resolve_citation_paths(linkify_citations(event["content"]),
-                                                      store.file_tree(meta["id"]))
-            if mode == "bugs" and event["content"].strip():
-                # State what was really read, so a "thorough review" claim can't mislead.
-                reviewed = tools.reviewed_summary()
-                event["content"] += (
-                    f"\n\n---\n*Reviewed in this answer: {reviewed}. Ask \"Find bugs in <file or folder>\" "
-                    "to review more of the code.*" if reviewed else
-                    "\n\n---\n*No files were read in full for this answer, so this is not a code review. "
-                    "Ask \"Find bugs in <file or folder>\" to review specific code.*")
-            if mode == "sql" and schemas is not None:
-                # Models sometimes skip validate_sql; never show unchecked SQL.
-                yield from _ensure_sql_validated(event, validated, schemas, meta["id"])
-        yield event
-        if event["type"] == "answer" and mode == "bugs" and analysis is not None and event["content"].strip():
-            outcome = extract_ai_findings(event["content"], provider, analysis, meta["id"])
-            added = outcome["added"]
-            if added or outcome["duplicates"] or outcome["rejected"]:
-                yield {"type": "findings_added", "count": len(added),
-                       "titles": [f["title"] for f in added][:10],
-                       "unconfirmed": sum(f["confidence"] == "unconfirmed" for f in added),
-                       "duplicates": outcome["duplicates"][:10],
-                       "rejected": outcome["rejected"][:10]}
-        for ev in tools.events:
-            if ev["type"] == "sql_check":
-                validated[_norm_sql(ev["check"]["sql"])] = ev["check"]
-        # Tools run inside the provider loop; forward their structured results right after.
-        while tools.events:
-            yield tools.events.pop(0)
+
+    def investigate() -> Iterator[dict]:
+        for event in provider.run_agent(system, history, TOOLS, tools.execute, settings.max_agent_steps):
+            yield event
+            for ev in tools.events:
+                if ev["type"] == "sql_check":
+                    validated[_norm_sql(ev["check"]["sql"])] = ev["check"]
+            # Tools run inside the provider loop; forward their structured results right after.
+            while tools.events:
+                yield tools.events.pop(0)
+
+    def polish(answer: str) -> str:
+        answer = hoist_fence_citations(strip_leaked_tool_calls(answer))
+        answer = resolve_citation_paths(linkify_citations(answer), store.file_tree(meta["id"]))
+        if mode == "bugs" and answer.strip():
+            # State what was really read, so a "thorough review" claim can't mislead.
+            reviewed = tools.reviewed_summary()
+            answer += (
+                f"\n\n---\n*Reviewed in this answer: {reviewed}. Ask \"Find bugs in <file or folder>\" "
+                "to review more of the code.*" if reviewed else
+                "\n\n---\n*No files were read in full for this answer, so this is not a code review. "
+                "Ask \"Find bugs in <file or folder>\" to review specific code.*")
+        return answer
+
+    def check_sql(event: dict) -> Iterator[dict]:
+        # Models sometimes skip validate_sql; never show unchecked SQL.
+        if schemas is not None:
+            yield from _ensure_sql_validated(event, validated, schemas, meta["id"])
+
+    def save_findings(answer: str) -> dict | None:
+        if analysis is None:
+            return None
+        outcome = extract_ai_findings(answer, provider, analysis, meta["id"])
+        added = outcome["added"]
+        if not (added or outcome["duplicates"] or outcome["rejected"]):
+            return None
+        return {"type": "findings_added", "count": len(added),
+                "titles": [f["title"] for f in added][:10],
+                "unconfirmed": sum(f["confidence"] == "unconfirmed" for f in added),
+                "duplicates": outcome["duplicates"][:10],
+                "rejected": outcome["rejected"][:10]}
+
+    workflow = build_chat_workflow(mode, investigate, polish, check_sql, save_findings)
+    yield from stream_workflow(workflow)
 
 
 EXTRACT_SYSTEM = "You convert a code review into structured JSON. Output only JSON, no prose."
@@ -559,6 +575,48 @@ _BARE_CITE = re.compile(rf"(?<![`\w/.])({_PATH}):(\d+)(?:-(\d+))?(?![`\w])")
 
 
 _INLINE_CITE = re.compile(rf"`({_PATH}):(\d+(?:-\d+)?)`")
+
+# gpt-oss "harmony" control tokens: when one shows up in the text, the model tried to call a
+# tool but the call leaked into its answer (e.g. "grep to=assistant<|channel|>commentary ...").
+_HARMONY = re.compile(r"<\|(?:channel|message|call|constrain|start|end|return)\|>")
+# A code fence whose first line is only a citation, optionally as a comment:
+#   ```python\nshop/api.py:12-16\n...   or   ```java\n// src/App.java:10-20\n...
+_FENCE_CITE = re.compile(
+    rf"^(?P<fence>[ \t]*```[^\n]*\n)[ \t]*(?:(?://|#|--|/\*|<!--)[ \t]*)?(?:File:[ \t]*)?"
+    rf"(?P<path>{_PATH}):(?P<start>\d+)(?:[-–](?P<end>\d+))?[ \t]*(?:\*/|-->)?[ \t]*\n",
+    re.M,
+)
+
+
+def strip_leaked_tool_calls(text: str) -> str:
+    """Cut a leaked tool call (and everything after it) off the end of an answer."""
+    m = _HARMONY.search(text)
+    if not m:
+        return text
+    log.warning("Removed a leaked tool call from the answer: %r", text[m.start() - 60 : m.start() + 60])
+    cut = text.rfind("\n", 0, m.start()) + 1  # start of the line holding the token
+    text = text[:cut].rstrip()
+    if text.count("```") % 2:  # the leak happened inside a code block
+        last = text.rfind("```")
+        if re.fullmatch(r"\w*\s*", text[last + 3 :]):
+            text = text[:last].rstrip()   # the block was opened only for the leaked call: drop it
+        else:
+            text += "\n```"               # real code before the leak: close the block
+    return text
+
+
+def hoist_fence_citations(text: str) -> str:
+    """Move a citation written as the first line *inside* a code block to just before it,
+    where the UI can make it clickable (and it is not mistaken for code)."""
+
+    def move(m: re.Match) -> str:
+        cite = f"`{m['path']}:{m['start']}" + (f"-{m['end']}`" if m["end"] else "`")
+        before = text[max(0, m.start() - 300) : m.start()]
+        if cite in before or f"{m['path']}:{m['start']}" in before[-120:]:
+            return m["fence"]  # already cited right above: just drop the duplicate line
+        return f"{cite}\n\n{m['fence']}"
+
+    return _FENCE_CITE.sub(move, text)
 
 
 def resolve_citation_paths(text: str, files: list[str]) -> str:

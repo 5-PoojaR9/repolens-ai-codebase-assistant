@@ -1,0 +1,3 @@
+# Only needed to retrain the search ranker (python -m eval.retrieval --train) and run the evaluations.
+-r requirements.txt
+scikit-learn>=1.5

@@ -17,3 +17,6 @@ VSM 1.zip
 VSM/
 reset-mysql-password.ps1
 *.zip
+
+# Evaluation logs
+backend/eval/results/*_log.txt

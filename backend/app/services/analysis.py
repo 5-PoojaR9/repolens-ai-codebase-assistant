@@ -21,7 +21,7 @@ from app.services.repo_store import IGNORED_DIRS, RepoStore, now_iso
 
 log = logging.getLogger(__name__)
 
-SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
+SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
 
 @dataclass
@@ -224,7 +224,7 @@ class AnalysisManager:
 
 _HYPHENS = str.maketrans({"‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-"})
 
-AI_SEVERITY = {"critical": "high", "high": "high", "medium": "medium", "low": "low", "info": "low"}
+AI_SEVERITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "info": "low"}
 AI_CATEGORY = {"security": "security", "bug": "bug", "correctness": "bug", "quality": "quality",
                "performance": "quality", "secret": "secret"}
 

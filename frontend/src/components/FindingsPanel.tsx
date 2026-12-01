@@ -10,7 +10,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
-const SEVERITIES: Severity[] = ["high", "medium", "low"];
+const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 const CATEGORY_LABEL: Record<string, string> = {
   security: "Security", bug: "Bug", secret: "Secret", quality: "Code quality",
 };
@@ -18,17 +18,19 @@ const MAX_ROWS = 300;
 const FIND_BUGS_PROMPT = "Find the bugs in this project.";
 
 const SEV_CHIP: Record<Severity, string> = {
+  critical: "data-[on=true]:border-fuchsia-500/40 data-[on=true]:bg-gradient-to-br data-[on=true]:from-fuchsia-500/20 data-[on=true]:to-transparent data-[on=true]:text-fuchsia-300",
   high: "data-[on=true]:border-rose-500/30 data-[on=true]:bg-gradient-to-br data-[on=true]:from-rose-500/15 data-[on=true]:to-transparent data-[on=true]:text-rose-300",
   medium: "data-[on=true]:border-amber-500/30 data-[on=true]:bg-gradient-to-br data-[on=true]:from-amber-500/15 data-[on=true]:to-transparent data-[on=true]:text-amber-300",
   low: "data-[on=true]:border-sky-500/30 data-[on=true]:bg-gradient-to-br data-[on=true]:from-sky-500/15 data-[on=true]:to-transparent data-[on=true]:text-sky-300",
 };
 const SEV_DOT: Record<Severity, string> = {
+  critical: "bg-fuchsia-400 shadow-[0_0_10px] shadow-fuchsia-400/70",
   high: "bg-rose-400 shadow-[0_0_10px] shadow-rose-400/70",
   medium: "bg-amber-400 shadow-[0_0_10px] shadow-amber-400/70",
   low: "bg-sky-400 shadow-[0_0_10px] shadow-sky-400/70",
 };
 const SEV_EDGE: Record<Severity, string> = {
-  high: "before:bg-rose-500", medium: "before:bg-amber-500", low: "before:bg-sky-500",
+  critical: "before:bg-fuchsia-500", high: "before:bg-rose-500", medium: "before:bg-amber-500", low: "before:bg-sky-500",
 };
 
 function explainPrompt(f: Finding): string {
@@ -146,7 +148,7 @@ export default function FindingsPanel({
       </div>
       {error && <Alert variant="destructive" className="m-3 w-auto">{error.message}</Alert>}
 
-      <div className="sev-chips grid grid-cols-3 gap-3 px-5 pt-4">
+      <div className="sev-chips grid grid-cols-2 gap-3 sm:grid-cols-4 px-5 pt-4">
         {SEVERITIES.map((sev) => (
           <button
             key={sev}
@@ -158,7 +160,7 @@ export default function FindingsPanel({
             onClick={() => toggle(sev)}
             title={`Show/hide ${sev} severity`}
           >
-            <span className="count block text-2xl font-bold tabular-nums text-foreground">{s[sev]}</span>
+            <span className="count block text-2xl font-bold tabular-nums text-foreground">{s[sev] ?? 0}</span>
             <span className="text-xs font-medium">{sev} severity</span>
             <span className={cn("absolute right-3 top-3 h-2 w-2 rounded-full", SEV_DOT[sev])} />
           </button>

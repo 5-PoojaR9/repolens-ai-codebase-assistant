@@ -14,6 +14,7 @@ from rank_bm25 import BM25Okapi
 from app.config import settings
 from app.services.chunker import Chunk, chunk_file
 from app.services.llm import LLMProvider
+from app.services.ranking import Candidate, order
 from app.services.repo_store import RepoStore, detect_language
 
 log = logging.getLogger(__name__)
@@ -197,9 +198,19 @@ class IndexManager:
                 self._cache[repo_id] = RepoIndex([Chunk(**c) for c in raw])
             return self._cache[repo_id]
 
-    def search(self, repo_id: str, query: str, provider: LLMProvider, k: int = 8) -> list[Chunk]:
+    def candidates(self, repo_id: str, query: str, provider: LLMProvider) -> list[Candidate]:
+        """First stage: BM25 top-N and vector top-N, merged with RRF. Every candidate carries
+        both its BM25 score and its vector similarity (used as ranking features)."""
         index = self.get(repo_id)
-        rankings: list[list[str]] = [index.bm25_top(query, CANDIDATES)]
+        if not index.chunks:
+            return []
+        bm25_scores = index.bm25.get_scores(tokenize(query)) if index.bm25 else []
+        pos = {c.id: i for i, c in enumerate(index.chunks)}
+        bm25_ids = index.bm25_top(query, CANDIDATES)
+        vec_ids: list[str] = []
+        sims: dict[str, float] = {}
+        qvec = None
+        collection = None
         try:
             collection = self.chroma.get_collection(self._collection_name(repo_id))
             built_with = (collection.metadata or {}).get("embed_id")
@@ -212,16 +223,38 @@ class IndexManager:
             res = collection.query(
                 query_embeddings=[qvec], n_results=min(CANDIDATES, len(index.chunks))
             )
-            rankings.append(res["ids"][0])
+            vec_ids = res["ids"][0]
+            # Vectors are unit length, so squared L2 distance d gives cosine = 1 - d/2.
+            sims = {cid: 1.0 - d / 2 for cid, d in zip(vec_ids, res["distances"][0])}
         except Exception as e:  # degrade to keyword-only search
             log.warning("Vector search failed, using BM25 only: %s", e)
 
-        scores: dict[str, float] = {}
-        for ranking in rankings:
-            for rank, cid in enumerate(ranking):
-                scores[cid] = scores.get(cid, 0.0) + 1.0 / (RRF_K + rank + 1)
-        best = sorted(scores, key=scores.get, reverse=True)[:k]
-        return [index.by_id[cid] for cid in best if cid in index.by_id]
+        cands: dict[str, Candidate] = {}
+        for rank, cid in enumerate(bm25_ids):
+            if cid in index.by_id:
+                cands.setdefault(cid, Candidate(index.by_id[cid])).bm25_rank = rank
+        for rank, cid in enumerate(vec_ids):
+            if cid in index.by_id:
+                cands.setdefault(cid, Candidate(index.by_id[cid])).vec_rank = rank
+        missing = [cid for cid in cands if cid not in sims]
+        if qvec is not None and collection is not None and missing:
+            try:  # similarity of keyword-only hits, so every candidate has both scores
+                got = collection.get(ids=missing, include=["embeddings"])
+                for cid, emb in zip(got["ids"], got["embeddings"]):
+                    sims[cid] = float(sum(a * b for a, b in zip(qvec, emb)))
+            except Exception as e:
+                log.debug("Could not fetch candidate embeddings: %s", e)
+        for cid, c in cands.items():
+            c.bm25 = float(bm25_scores[pos[cid]]) if len(bm25_scores) else 0.0
+            c.vec = sims.get(cid, 0.0)
+            c.rrf = sum(1.0 / (RRF_K + r + 1) for r in (c.bm25_rank, c.vec_rank) if r is not None)
+        return list(cands.values())
+
+    def search(self, repo_id: str, query: str, provider: LLMProvider, k: int = 8,
+               ranker: str | None = None) -> list[Chunk]:
+        """Hybrid retrieval, then second-stage ranking (SEARCH_RANKER: rrf | rerank | ltr)."""
+        ranked = order(query, self.candidates(repo_id, query, provider), ranker or settings.search_ranker)
+        return [c.chunk for c in ranked[:k]]
 
     def delete(self, repo_id: str) -> None:
         with self._lock:

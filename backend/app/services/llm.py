@@ -405,72 +405,11 @@ class OpenAICompatibleChat(ChatModel):
         ]
         messages: list[dict] = [{"role": "system", "content": system}]
         messages += [{"role": m.role, "content": m.content} for m in history]
+        # The loop itself (model turn -> tools -> model turn ... -> answer) is a LangGraph
+        # state graph: see agent_graph.build_tool_loop.
+        from app.services.agent_graph import run_tool_loop
 
-        def step(tool_choice):
-            """Run one streamed turn, forwarding tokens; returns (content, tool_calls)."""
-            result = ("", [])
-            for item in self._stream_step(messages, tool_defs, tool_choice):
-                if item[0] == "token":
-                    yield {"type": "token", "text": item[1]}
-                elif item[0] == "reset":
-                    yield {"type": "reset"}
-                else:
-                    result = (item[1], item[2])
-            return result
-
-        for i in range(max_steps):
-            self._compact(messages)
-            try:
-                content, calls = yield from step("auto")
-            except Exception as e:
-                # The model keeps producing broken tool calls (after retries and fallbacks).
-                # Don't lose the work: answer from what was gathered, without tools.
-                if not self._is_bad_tool_call(e) or i == 0 and len(messages) <= 2:
-                    raise
-                log.warning("Giving up on tool calls after repeated invalid output: %s", str(e)[:160])
-                yield {"type": "reset"}
-                break
-            if not calls:
-                yield {"type": "answer", "content": content}
-                return
-            if content:
-                yield {"type": "reset"}  # text before a tool call was thinking aloud, not the answer
-            messages.append({
-                "role": "assistant", "content": content,
-                "tool_calls": [{"id": c["id"], "type": "function",
-                                "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
-                               for c in calls],
-            })
-            for c in calls:
-                try:
-                    args = json.loads(c["arguments"] or "{}")
-                    if not isinstance(args, dict):
-                        raise ValueError("arguments must be a JSON object")
-                except ValueError as e:
-                    args, result = {}, f"Error: invalid JSON arguments ({e})"
-                else:
-                    result = None
-                yield {"type": "tool_call", "name": c["name"], "args": args}
-                if result is None:
-                    result = execute(c["name"], args)
-                yield {"type": "tool_result", "name": c["name"], "preview": result[:400]}
-                messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
-            if max_steps - i - 1 == 2:  # warn before the budget runs out, so the model wraps up
-                messages.append({"role": "user", "content": STEPS_LEFT_NUDGE})
-
-        # Budget exhausted. Some models ignore tool_choice="none" and call a tool anyway, which
-        # the API rejects ("Tool choice is none, but model called a tool"). So the final request
-        # carries no tool definitions at all: the investigation is replayed as plain text.
-        final = self._flatten_tool_history(messages) + [{"role": "user", "content": FINAL_NUDGE}]
-        content = ""
-        for item in self._stream_step(final, None, None):
-            if item[0] == "token":
-                yield {"type": "token", "text": item[1]}
-            elif item[0] == "reset":
-                yield {"type": "reset"}
-            else:
-                content = item[1]
-        yield {"type": "answer", "content": content}
+        yield from run_tool_loop(self, messages, tool_defs, execute, max_steps)
 
     def complete(self, system: str, user: str) -> str:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -832,6 +771,7 @@ def active_models() -> dict:
         "provider": settings.llm_provider,
         "model": settings.llm_model or preset.get("model", ""),
         "embeddings": settings.embed_provider,
+        "search_ranker": settings.search_ranker,
     }
 
 

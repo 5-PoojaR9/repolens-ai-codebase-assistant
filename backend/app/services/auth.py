@@ -1,6 +1,8 @@
 """User accounts and login sessions, stored in SQLite (data/app.db).
 
 * Passwords are never stored: only a salted scrypt hash (Python's hashlib, no extra library).
+* "Forgot password" creates a random one-time reset token, valid for 30 minutes. Only its
+  SHA-256 hash is stored; using it sets the new password and logs out every session.
 * A login creates a random session token. The browser keeps it in an httpOnly cookie (page
   scripts cannot read it); the database keeps only its SHA-256 hash, so a leaked database file
   does not give anyone a working session.
@@ -19,6 +21,9 @@ import uuid
 from pathlib import Path
 
 SESSION_SECONDS = 14 * 24 * 3600
+RESET_SECONDS = 30 * 60          # a password-reset link works for 30 minutes
+RESET_LIMIT = 3                  # at most 3 reset links per account ...
+RESET_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes (stops someone flooding an inbox)
 MIN_PASSWORD = 8
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -89,6 +94,12 @@ class UserStore:
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     expires_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS password_resets (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL
+                );
             """)
 
     @staticmethod
@@ -150,6 +161,58 @@ class UserStore:
             with self._lock, self._db:
                 self._db.execute("DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),))
 
+    # ---------------------------------------------------------------- forgot password
+    def create_reset(self, email: str) -> tuple[dict, str] | None:
+        """A one-time reset token for the account with this email, or None when there is no
+        such account or too many links were requested recently. The caller must answer the
+        same way in every case, so nobody can find out which emails have accounts."""
+        try:
+            email = _clean_email(email)
+        except AuthError:
+            return None
+        now = time.time()
+        token = secrets.token_urlsafe(32)
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM password_resets WHERE expires_at < ?", (now,))
+            row = self._db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if not row:
+                return None
+            recent = self._db.execute(
+                "SELECT COUNT(*) FROM password_resets WHERE user_id = ? AND created_at > ?",
+                (row["id"], now - RESET_WINDOW_SECONDS)).fetchone()[0]
+            if recent >= RESET_LIMIT:
+                return None
+            self._db.execute(
+                "INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (_token_hash(token), row["id"], now, now + RESET_SECONDS))
+        return self._public(row), token
+
+    def _reset_row(self, token: str | None):
+        if not token:
+            return None
+        return self._db.execute(
+            "SELECT * FROM password_resets WHERE token_hash = ? AND expires_at > ?",
+            (_token_hash(token), time.time())).fetchone()
+
+    def reset_is_valid(self, token: str | None) -> bool:
+        with self._lock:
+            return self._reset_row(token) is not None
+
+    def reset_password(self, token: str, new_password: str) -> dict:
+        """Set a new password with a reset token. The token (and any other reset tokens of the
+        account) stop working, and every session is logged out."""
+        _check_password(new_password)
+        with self._lock, self._db:
+            row = self._reset_row(token)
+            if not row:
+                raise AuthError("This reset link is invalid or has expired. Request a new one.", 400)
+            user_id = row["user_id"]
+            self._db.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                             (hash_password(new_password), user_id))
+            self._db.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        return self.get(user_id)
+
     # ---------------------------------------------------------------- update / delete
     def update(self, user_id: str, current_password: str, name: str | None = None,
                email: str | None = None, new_password: str | None = None,
@@ -191,4 +254,5 @@ class UserStore:
             raise AuthError("Your password is not correct.", 403)
         with self._lock, self._db:
             self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM users WHERE id = ?", (user_id,))
