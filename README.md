@@ -82,6 +82,8 @@ contain 98% of the expected facts, and every citation points at a real file and 
   models and `Table()` objects, Alembic migrations, Django models and **JPA `@Entity` classes**
   (Java/Kotlin, with Spring Boot's naming: `ServiceRecord` -> `service_record`,
   `@JoinColumn` foreign keys, `@OneToMany` lists skipped). When none of those exist, it infers tables from the SQL queries in the code, and those are clearly labelled.
+  Test code is skipped (`tests/`, `src/test/`, `__tests__/`, `test_*.py`, `*Test.java`,
+  `*.spec.ts` ...), so sample tables and deliberately wrong SQL in tests don't show up as real tables.
   It also detects the dialect (SQLite, PostgreSQL, MySQL or SQL Server) from drivers,
   connection strings and Spring settings (`jdbc:mysql://...`, `mysql-connector`). Every query, whether typed in the Schema tab or written by the agent
   in SQL mode, is checked in three steps:
