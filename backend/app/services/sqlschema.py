@@ -34,8 +34,20 @@ from app.services.repo_store import RepoStore, now_iso
 
 log = logging.getLogger(__name__)
 
-CACHE_VERSION = 1
-ORIGIN_RANK = {"sql": 0, "sqlalchemy": 1, "alembic": 1, "django": 1, "inferred": 9}
+CACHE_VERSION = 2  # 2: test files are no longer scanned
+
+# Test code is full of sample tables and deliberately wrong SQL (used to test this very
+# checker), so it is left out: only the application's own tables belong in its schema.
+_TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "testing"}
+_TEST_FILE = re.compile(r"(^test_.*|.*_tests?\.\w+|.*Tests?\.(java|kt|cs)|.*\.(test|spec)\.\w+|conftest\.py)$")
+
+
+def is_test_file(rel: str) -> bool:
+    """True for files under a test folder (tests/, src/test/, __tests__/ ...) or named like a test."""
+    parts = rel.replace("\\", "/").split("/")
+    return any(p.lower() in _TEST_DIRS for p in parts[:-1]) or bool(_TEST_FILE.match(parts[-1]))
+ORIGIN_RANK = {"database": -1, "sql": 0, "sqlalchemy": 1, "alembic": 1, "django": 1, "jpa": 1,
+               "inferred": 9}
 STATEMENT_TYPES = (exp.Query, exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create,
                    exp.Drop, exp.Alter, exp.TruncateTable)
 
@@ -67,9 +79,9 @@ class Table:
 
 # ====================================================================== dialect
 DIALECT_HINTS = [
-    ("sqlite", re.compile(r"\bsqlite3\b|sqlite:///|aiosqlite|better-sqlite3|\.sqlite3?\b")),
-    ("postgres", re.compile(r"psycopg|asyncpg|postgres(ql)?://|\bpg\b.*require|django\.db\.backends\.postgresql|SERIAL\b|JSONB\b")),
-    ("mysql", re.compile(r"pymysql|mysqlclient|mysql(\+\w+)?://|django\.db\.backends\.mysql|AUTO_INCREMENT|ENGINE\s*=\s*InnoDB")),
+    ("sqlite", re.compile(r"\bsqlite3\b|sqlite:///|aiosqlite|better-sqlite3|\.sqlite3?\b|jdbc:sqlite")),
+    ("postgres", re.compile(r"psycopg|asyncpg|postgres(ql)?://|\bpg\b.*require|django\.db\.backends\.postgresql|SERIAL\b|JSONB\b|jdbc:postgresql|<artifactId>postgresql</artifactId>")),
+    ("mysql", re.compile(r"pymysql|mysqlclient|mysql(\+\w+)?://|django\.db\.backends\.mysql|AUTO_INCREMENT|ENGINE\s*=\s*InnoDB|jdbc:mysql|jdbc:mariadb|mysql-connector")),
     ("tsql", re.compile(r"pyodbc|mssql|sqlserver|IDENTITY\(1,\s*1\)")),
 ]
 
@@ -331,6 +343,97 @@ def _python_tables(source: str, path: str) -> list[Table]:
 
 
 # ---------------------------------------------------------------- inferred from queries
+# ---------------------------------------------------------------- JPA / Hibernate (Java, Kotlin)
+JAVA_SQL_TYPES = {
+    "int": "INT", "integer": "INT", "short": "SMALLINT", "byte": "TINYINT", "long": "BIGINT",
+    "biginteger": "DECIMAL(38,0)", "double": "DOUBLE", "float": "FLOAT", "bigdecimal": "DECIMAL(38,2)",
+    "boolean": "BIT", "string": "VARCHAR(255)", "char": "CHAR(1)", "character": "CHAR(1)",
+    "localdate": "DATE", "localdatetime": "DATETIME(6)", "localtime": "TIME(6)", "date": "DATETIME(6)",
+    "instant": "DATETIME(6)", "offsetdatetime": "DATETIME(6)", "zoneddatetime": "DATETIME(6)",
+    "timestamp": "DATETIME(6)", "uuid": "BINARY(16)", "byte[]": "VARBINARY(255)",
+}
+PRIMITIVES = {"int", "long", "short", "byte", "double", "float", "boolean", "char"}
+_JAVA_COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+_JPA_ENTITY = re.compile(r"@Entity\b(?P<ann>(?:\s*@\w+(?:\([^)]*\))?)*)\s*(?:public\s+|abstract\s+|final\s+)*class\s+(?P<name>\w+)")
+_JPA_FIELD = re.compile(
+    r"(?P<ann>(?:@\w+(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*)*)"
+    r"(?:private|protected|public)\s+(?P<mods>(?:final\s+|transient\s+)*)"
+    r"(?P<type>[\w.]+(?:<[^;=]*?>)?(?:\[\])?)\s+(?P<name>\w+)\s*(?:=[^;]*)?;")
+
+
+def _snake(name: str) -> str:
+    """Spring Boot's default physical naming: ServiceRecord -> service_record."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+def _ann_arg(annotations: str, ann: str, key: str) -> str | None:
+    m = re.search(rf"@{ann}\s*\(([^)]*)\)", annotations)
+    if not m:
+        return None
+    k = re.search(rf"\b{key}\s*=\s*\"([^\"]*)\"", m.group(1))
+    return k.group(1) if k else None
+
+
+def _jpa_tables(source: str, path: str) -> list[Table]:
+    """@Entity classes -> tables, following Spring Boot / Hibernate defaults:
+    table = @Table(name) or snake_case(class); column = @Column(name) or snake_case(field);
+    @ManyToOne/@OneToOne -> <@JoinColumn(name) or field_id> foreign key; collections are skipped."""
+    if "@Entity" not in source:
+        return []
+    code = _JAVA_COMMENTS.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), source)  # keep offsets/lines
+    tables = []
+    for m in _JPA_ENTITY.finditer(code):
+        name = _ann_arg(m["ann"] or "", "Table", "name") or _snake(m["name"])
+        line = code.count("\n", 0, m.start()) + 1
+        body_start = code.find("{", m.end())
+        # the class body: up to the matching closing brace
+        depth, end = 0, len(code)
+        for i in range(body_start, len(code)):
+            if code[i] == "{":
+                depth += 1
+            elif code[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        table = Table(name, "jpa", path, line)
+        body = code[body_start + 1 : end]
+        # Only class-level fields: blank out method bodies (nested braces) first.
+        flat, depth = [], 0
+        for ch in body:
+            if ch == "{":
+                depth += 1
+            if depth == 0:
+                flat.append(ch)
+            if ch == "}":
+                depth -= 1
+        for f in _JPA_FIELD.finditer("".join(flat)):
+            ann, ftype, fname = f["ann"] or "", f["type"], f["name"]
+            if "static" in f.group(0).split(fname)[0] or "transient" in (f["mods"] or "") \
+                    or re.search(r"@(Transient|OneToMany|ManyToMany)\b", ann):
+                continue
+            base = ftype.split("<")[0].split(".")[-1]
+            if re.search(r"@(ManyToOne|OneToOne)\b", ann):
+                if "mappedBy" in ann:
+                    continue  # the other side owns the foreign key
+                col = _ann_arg(ann, "JoinColumn", "name") or f"{_snake(fname)}_id"
+                nullable = _ann_arg(ann, "JoinColumn", "nullable") != "false" and "nullable = false" not in ann
+                table.add(Column(col, "?", nullable=nullable, fk=f"{_snake(base)}.id"))
+                continue
+            if base in ("List", "Set", "Collection", "Map"):
+                continue
+            col = _ann_arg(ann, "Column", "name") or _snake(fname)
+            sql_type = JAVA_SQL_TYPES.get(base.lower() + ("[]" if ftype.endswith("[]") else ""), "?")
+            if sql_type == "?" and re.search(r"@Enumerated\s*\(\s*EnumType\.STRING", ann):
+                sql_type = "VARCHAR(255)"
+            pk = bool(re.search(r"@(Id|EmbeddedId)\b", ann))
+            nullable = not pk and base not in PRIMITIVES and not re.search(r"nullable\s*=\s*false", ann) \
+                and "@NotNull" not in ann
+            table.add(Column(col, sql_type, pk=pk, nullable=nullable))
+        tables.append(table)
+    return tables
+
+
 QUERY_START = re.compile(r"^\s*(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|WITH)\b", re.IGNORECASE)
 STRING_LITERAL = re.compile(r"\"\"\"(.*?)\"\"\"|'''(.*?)'''|`([^`]*)`|\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'", re.S)
 
@@ -390,6 +493,8 @@ def extract_schema(store: RepoStore, repo_id: str) -> dict:
     started = time.time()
     files = []
     for rel, full in store.iter_source_files(repo_id):
+        if is_test_file(rel):
+            continue
         try:
             files.append((rel, full.read_text(encoding="utf-8", errors="replace")))
         except OSError:
@@ -415,6 +520,9 @@ def extract_schema(store: RepoStore, repo_id: str) -> dict:
         if rel.endswith(".py"):
             for t in _python_tables(text, rel):
                 merge(declared, t)
+        if rel.endswith((".java", ".kt")):
+            for t in _jpa_tables(text, rel):
+                merge(declared, t)
         for query, line in _query_strings(text, rel):
             for t in _infer_from_query(query, dialect, rel, line):
                 merge(inferred, t)
@@ -437,14 +545,15 @@ def extract_schema(store: RepoStore, repo_id: str) -> dict:
 
 
 class SchemaManager:
-    def __init__(self, store: RepoStore):
+    def __init__(self, store: RepoStore, live=None):
         self.store = store
+        self.live = live  # LiveDbManager: the repository's real database, when connected
         self._lock = threading.Lock()
 
     def _cache_file(self, repo_id: str) -> Path:
         return self.store.repo_dir(repo_id) / "schema.json"
 
-    def get(self, repo_id: str, force: bool = False) -> dict:
+    def code_schema(self, repo_id: str, force: bool = False) -> dict:
         path = self._cache_file(repo_id)
         meta = self.store.get(repo_id) or {}
         if not force and path.exists():
@@ -455,6 +564,25 @@ class SchemaManager:
             schema = extract_schema(self.store, repo_id)
             path.write_text(json.dumps(schema), encoding="utf-8")
             return schema
+
+    def get(self, repo_id: str, force: bool = False) -> dict:
+        """The code's schema, overlaid with the live database's when one is connected
+        (real tables win; tables only the code knows about are kept)."""
+        schema = self.code_schema(repo_id, force)
+        if self.live is None:
+            return schema
+        try:
+            live = self.live.schema(repo_id, force)
+        except Exception as e:  # database down / password changed: fall back to the code
+            return {**schema, "database": {"connected": True, "error": str(e)[:400]}}
+        if live is None:
+            return {**schema, "database": {"connected": False}}
+        names = {t["name"].lower() for t in live["tables"]}
+        tables = live["tables"] + [t for t in schema["tables"] if t["name"].lower() not in names]
+        return {**schema, "tables": tables, "dialect": live["dialect"],
+                "dialect_reason": f"connected database {live['database']}",
+                "database": {"connected": True, "name": live["database"], "read_at": live["read_at"],
+                             "tables": len(live["tables"])}}
 
 
 # ====================================================================== validation
@@ -645,7 +773,8 @@ def schema_for_agent(schema: dict, table_filter: str = "", limit: int = 40) -> s
                 s += f" -> {c['fk']}"
             cols.append(s)
         origin = "inferred from queries" if t["origin"] == "inferred" else t["origin"]
-        lines.append(f"- {t['name']} [{origin}, {t['path']}:{t['line']}]: {', '.join(cols)}")
+        where = f"{t['path']}:{t['line']}" if t["path"] else "live database"
+        lines.append(f"- {t['name']} [{origin if t['path'] else 'connected database'}, {where}]: {', '.join(cols)}")
     if len(tables) > limit:
         lines.append(f"... {len(tables) - limit} more tables; call get_schema with a table filter.")
     return "\n".join(lines)

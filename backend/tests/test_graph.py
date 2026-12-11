@@ -10,7 +10,7 @@ from tests.test_core import FakeProvider, _chunks, repo  # noqa: F401  (repo is 
 
 
 class _ScriptedModel:
-    """Turn 1: call find_symbol. Turn 2: answer with a bare citation (gets linkified)."""
+    """Turn 1: find_symbol + read_file. Turn 2: answer with a bare citation (gets linkified)."""
 
     def __init__(self, answer="svc.py:6-8 adds two numbers."):
         self.calls = []
@@ -19,7 +19,8 @@ class _ScriptedModel:
     def create(self, **kwargs):
         self.calls.append(kwargs)
         if len(self.calls) == 1:
-            return _chunks("thinking", [("c1", "find_symbol", '{"name": "add"}')])
+            return _chunks("thinking", [("c1", "find_symbol", '{"name": "add"}'),
+                                        ("c2", "read_file", '{"path": "svc.py"}')])
         return _chunks(self.answer)
 
 
@@ -42,7 +43,7 @@ def test_chat_workflow_streams_each_event_once(repo, monkeypatch):
                            "ask", store, indexes, provider))
     kinds = [e["type"] for e in events if e["type"] != "token"]
     # the inner tool-loop graph runs inside the outer workflow graph: nothing may be doubled
-    assert kinds == ["reset", "tool_call", "tool_result", "answer"]
+    assert kinds == ["reset", "tool_call", "tool_result", "tool_call", "tool_result", "answer"]
     answer = events[-1]["content"]
     assert answer == "`svc.py:6-8` adds two numbers."   # polished by the workflow
     tokens = "".join(e["text"] for e in events if e["type"] == "token")
@@ -65,7 +66,7 @@ def test_bugs_mode_adds_review_footer_and_saves_findings(repo, monkeypatch):
                            "bugs", store, indexes, provider, analysis=Analysis()))
     kinds = [e["type"] for e in events if e["type"] != "token"]
     assert kinds[-2:] == ["answer", "findings_added"]   # findings are saved after the answer
-    assert "No files were read in full" in events[kinds.index("answer") - len(kinds)]["content"]
+    assert "Reviewed in this answer: `svc.py`" in events[kinds.index("answer") - len(kinds)]["content"]
     assert events[-1]["duplicates"] == [{"title": "old"}]
     assert saved, "the extraction step ran"
 
@@ -220,3 +221,50 @@ def test_leaked_tool_call_is_removed_from_answer():
     inside = "Code:\n```python\nx = 1\nfoo<|call|>bar"
     assert strip_leaked_tool_calls(inside) == "Code:\n```python\nx = 1\n```"
     assert strip_leaked_tool_calls("clean `a.py:1`") == "clean `a.py:1`"
+
+
+def test_answer_from_search_snippets_only_is_sent_back_to_read_the_code(repo, monkeypatch):
+    """Grounding check: searched but never opened a file -> one nudge to read_file first."""
+    store, indexes, repo_id, _ = repo
+
+    class Model:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            n = len(self.calls)
+            if n == 1:
+                return _chunks("", [("c1", "search_code", '{"query": "add"}')])
+            if n == 2:
+                return _chunks("Guess: add multiplies.")        # ungrounded draft
+            if n == 3:
+                return _chunks("", [("c2", "read_file", '{"path": "svc.py"}')])
+            return _chunks("add adds two numbers.")
+
+    model = Model()
+    events = list(run_chat(_meta(store, repo_id), [llm.Message("user", "what does add do?")],
+                           "ask", store, indexes, _provider(monkeypatch, model)))
+    answers = [e["content"] for e in events if e["type"] == "answer"]
+    assert answers == ["add adds two numbers."]                 # the guess was never delivered
+    assert [e["name"] for e in events if e["type"] == "tool_call"] == ["search_code", "read_file"]
+    assert llm.READ_CODE_NUDGE in str(model.calls[2]["messages"])
+    assert len(model.calls) == 4                                # nudged once, not in a loop
+
+
+def test_lenticular_bracket_citations_become_links():
+    from app.services.agent import unbracket_citations
+
+    text = "It rejects other roles【`src/UserService.java:23-35`】. Admin only【config/Sec.java】."
+    assert unbracket_citations(text) == (
+        "It rejects other roles (`src/UserService.java:23-35`). Admin only (`config/Sec.java`).")
+    assert unbracket_citations("plain `a.py:1`") == "plain `a.py:1`"
+
+
+def test_code_block_left_empty_by_citation_move_is_dropped():
+    from app.services.agent import hoist_fence_citations
+
+    text = ("Register:\n\n  ```java\n  src/Auth.java:36-56\n  ```\n  It saves the user.\n"
+            "```\nx\n```\n```\ny\n```")
+    assert hoist_fence_citations(text) == (
+        "Register:\n\n`src/Auth.java:36-56`\n\n  It saves the user.\n```\nx\n```\n```\ny\n```")

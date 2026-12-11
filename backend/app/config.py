@@ -50,6 +50,14 @@ class Settings(BaseSettings):
     max_extracted_mb: int = 500          # ZIP bomb guard
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
+    # --- accounts ---
+    # Sign-up (and changing your email) only accepts addresses at these providers. Add your
+    # company's domain to allow work emails. An empty list ([]) allows any domain.
+    allowed_email_domains: list[str] = [
+        "gmail.com", "yahoo.com", "outlook.com", "yahoo.co.in", "hotmail.com", "live.com",
+        "icloud.com", "rediffmail.com", "protonmail.com", "proton.me",
+    ]
+
     # --- password reset emails (optional; without SMTP_HOST the link is printed in the terminal) ---
     app_url: str = "http://localhost:5173"   # where the frontend runs; reset links point here
     smtp_host: str = ""

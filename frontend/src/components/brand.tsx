@@ -6,25 +6,22 @@ import { cn } from "../lib/utils";
 export function Logo({ className, withText = true }: { className?: string; withText?: boolean }) {
   return (
     <span className={cn("inline-flex items-center gap-2.5", className)}>
-      <span className="brand-gradient grid h-8 w-8 place-items-center rounded-lg shadow-lg shadow-neon-600/30 ring-1 ring-inset ring-white/20">
+      <span className="brand-gradient grid h-8 w-8 place-items-center rounded-lg shadow-lg shadow-brand-600/30 ring-1 ring-inset ring-white/20">
         <Code2 className="h-[18px] w-[18px] text-white" strokeWidth={2.5} />
       </span>
       {withText && (
-        <span className="flex flex-col leading-none">
-          <span className="text-[15px] font-semibold tracking-tight text-foreground">RepoLens</span>
-          <span className="mt-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground">AI Software Engineer</span>
-        </span>
+        <span className="text-[17px] font-semibold tracking-tight text-foreground">RepoLens</span>
       )}
     </span>
   );
 }
 
 const AVATAR_GRADIENTS = [
-  "from-[#2fa87e] to-[#0B5844]",
-  "from-sky-500 to-neon-500",
-  "from-emerald-500 to-teal-500",
-  "from-amber-500 to-orange-500",
-  "from-rose-500 to-pink-500",
+  "from-brand-600 to-brand-600",
+  "from-brand-600 to-brand-600",
+  "from-brand-600 to-brand-600",
+  "from-brand-600 to-brand-600",
+  "from-brand-600 to-brand-600",
 ];
 
 function hash(s: string) {
@@ -39,7 +36,7 @@ export function UserAvatar({ name, className }: { name: string; className?: stri
   return (
     <span
       className={cn(
-        "grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ring-2 ring-white/10",
+        "grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ring-2 ring-fg/10",
         AVATAR_GRADIENTS[hash(name) % AVATAR_GRADIENTS.length],
         className,
       )}
@@ -65,7 +62,7 @@ export function mainLanguage(repo: Repo): string | null {
 }
 
 export function langColor(lang: string | null): string {
-  return (lang && LANG_COLOR[lang.toLowerCase()]) || "#187E5F";
+  return (lang && LANG_COLOR[lang.toLowerCase()]) || "#a78bfa";
 }
 
 /** Square repo icon: first letter on a tile tinted with the main language's colour. */

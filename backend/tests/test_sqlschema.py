@@ -262,3 +262,33 @@ def test_no_schema_repo(tmp_path):
     assert s["tables"] == [] and "No database schema found" in schema_for_agent(s)
     r = validate_sql("SELECT 1", s)
     assert r["valid"] and any("only syntax" in w for w in r["warnings"])
+
+
+def test_test_files_are_not_scanned(tmp_path):
+    store = rs.RepoStore(tmp_path)
+    meta = store.create("app", "zip", "x.zip")
+    src = store.source_dir(meta["id"])
+    files = {
+        "db/schema.sql": "CREATE TABLE users (id INT PRIMARY KEY);",
+        "tests/test_db.py": 'SQL = """CREATE TABLE fake_a (id INT);"""',
+        "src/test/java/RepoTest.java": 'String q = "CREATE TABLE fake_b (id INT)";',
+        "web/__tests__/db.js": 'const q = "CREATE TABLE fake_c (id INT)";',
+        "web/db.spec.ts": 'const q = "CREATE TABLE fake_d (id INT)";',
+        "app/test_helpers.py": 'Q = "SELECT emial FROM ordrs"',
+    }
+    for rel, text in files.items():
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text(text)
+    names = {t["name"] for t in SchemaManager(store).get(meta["id"])["tables"]}
+    assert names == {"users"}
+
+
+@pytest.mark.parametrize("rel, expected", [
+    ("tests/test_x.py", True), ("src/test/java/A.java", True), ("pkg/user_test.go", True),
+    ("src/UserServiceTest.java", True), ("ui/app.test.tsx", True), ("conftest.py", True),
+    ("src/main/java/Contest.java", False), ("app/latest.py", False), ("db/schema.sql", False),
+    ("app/attestation.py", False),
+])
+def test_is_test_file(rel, expected):
+    from app.services.sqlschema import is_test_file
+    assert is_test_file(rel) is expected

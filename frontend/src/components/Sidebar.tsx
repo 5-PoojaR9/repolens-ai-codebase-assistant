@@ -1,217 +1,135 @@
-import { useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FileArchive, FolderGit2, Github, Loader2, LogOut, Plus, RotateCcw, Settings, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Loader2, LogOut, MessageSquare, Plus, Settings, Trash2 } from "lucide-react";
 import { api, Repo, User } from "../api";
-import { keys, useRefresh } from "../queries";
-import { repoPath } from "../routes";
+import { keys, useChats } from "../queries";
 import { cn } from "../lib/utils";
 import { LangDot, Logo, mainLanguage, RepoAvatar, UserAvatar } from "./brand";
-import { Alert } from "./ui/alert";
+import ThemePicker from "./ThemePicker";
 import { Button } from "./ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
-import { Input } from "./ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
-interface Props {
-  repos: Repo[];
-  loading: boolean;
-  selectedId: string | null;
-  user: User;
-  onAccount: () => void;
-  onLogout: () => void;
+function ago(seconds: number): string {
+  const s = Math.max(0, Date.now() / 1000 - seconds);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
 }
 
-export default function Sidebar({ repos, loading, selectedId, user, onAccount, onLogout }: Props) {
-  const navigate = useNavigate();
-  const refresh = useRefresh();
+/** Sidebar inside a repository: back to all repositories, New chat, and this repository's chat history. */
+export default function Sidebar({ repoId, repo, user, chatId, draftTitle, onOpenChat, onNewChat, onAccount, onLogout }: {
+  repoId: string;
+  repo: Repo | null;
+  user: User;
+  chatId: string | null;
+  draftTitle: string | null; // first question of the open chat, before it is saved
+  onOpenChat: (id: string) => void;
+  onNewChat: () => void;
+  onAccount: () => void;
+  onLogout: () => void;
+}) {
   const qc = useQueryClient();
-  const [url, setUrl] = useState("");
-  const [branch, setBranch] = useState("");
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [toDelete, setToDelete] = useState<Repo | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const add = useMutation({
-    mutationFn: (action: () => Promise<Repo>) => action(),
-    onSuccess: (repo) => {
-      refresh.repos();
-      navigate(repoPath(repo.id));
-      setUrl("");
-      setBranch("");
-      setFileName(null);
-      if (fileRef.current) fileRef.current.value = "";
-    },
-  });
-  const retry = useMutation({ mutationFn: (id: string) => api.retryRepo(id), onSuccess: () => refresh.repos() });
+  const list = useChats(repoId);
+  const chats = list.data ?? [];
   const remove = useMutation({
-    mutationFn: (id: string) => api.deleteRepo(id),
+    mutationFn: (id: string) => api.deleteChat(repoId, id),
     onSuccess: (_, id) => {
-      setToDelete(null);
-      // Drop it from the cached list right away, so /repos cannot re-open it as "last used".
-      qc.setQueryData<Repo[]>(keys.repos, (list) => list?.filter((r) => r.id !== id));
-      refresh.repos();
-      if (id === selectedId) navigate("/repos", { replace: true });
+      qc.invalidateQueries({ queryKey: keys.chats(repoId) });
+      if (id === chatId) onNewChat();
     },
   });
-  const error = (add.error ?? retry.error) as Error | null;
+  // The open chat is listed even before its first save, so it never "disappears".
+  const unsaved = chatId && draftTitle && !chats.some((c) => c.id === chatId);
 
   return (
-    <aside className="sidebar flex w-[280px] shrink-0 flex-col overflow-hidden border-r border-white/[0.06] bg-black/20 backdrop-blur-xl">
-      <Link to="/repos" className="brand flex items-center px-5 pb-4 pt-5">
-        <Logo />
-      </Link>
+    <aside className="sidebar flex w-[272px] shrink-0 flex-col overflow-hidden border-r border-fg/[0.06]">
+      <Link to="/repos" className="brand flex items-center px-5 pb-3 pt-5"><Logo /></Link>
 
-      <section className="add-repo mx-3 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
-        <div className="mb-2.5 flex items-center gap-2 px-0.5 text-xs font-semibold text-foreground/90">
-          <Plus className="h-3.5 w-3.5 text-neon-300" />New repository
-        </div>
-        <Tabs defaultValue="github">
-          <TabsList className="tabs h-9 w-full">
-            <TabsTrigger value="github" className="py-1 text-xs"><Github className="mr-1.5 h-3.5 w-3.5" />GitHub</TabsTrigger>
-            <TabsTrigger value="zip" className="py-1 text-xs"><Upload className="mr-1.5 h-3.5 w-3.5" />ZIP upload</TabsTrigger>
-          </TabsList>
-          <TabsContent value="github" className="mt-2.5">
-            <form
-              className="flex flex-col gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (url.trim()) add.mutate(() => api.addGithub(url.trim(), branch.trim()));
-              }}
-            >
-              <Input id="repo-url" className="h-9" placeholder="https://github.com/owner/repo" value={url} onChange={(e) => setUrl(e.target.value)} />
-              <Input id="repo-branch" className="h-9" placeholder="Branch (optional)" value={branch} onChange={(e) => setBranch(e.target.value)} />
-              <Button size="sm" className="primary h-9" disabled={add.isPending || !url.trim()}>
-                {add.isPending ? <><Loader2 className="animate-spin" />Adding…</> : "Import repository"}
-              </Button>
-            </form>
-          </TabsContent>
-          <TabsContent value="zip" className="mt-2.5">
-            <form
-              className="flex flex-col gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const file = fileRef.current?.files?.[0];
-                if (file) add.mutate(() => api.uploadZip(file));
-              }}
-            >
-              <label
-                htmlFor="repo-zip"
-                className="flex cursor-pointer flex-col items-center gap-1.5 rounded-lg border border-dashed border-white/15 bg-black/20 px-3 py-4 text-center transition-colors hover:border-primary/50 hover:bg-primary/5"
-              >
-                <FileArchive className="h-5 w-5 text-neon-300" />
-                <span className="max-w-full truncate text-xs font-medium">{fileName ?? "Choose a .zip file"}</span>
-                <span className="text-[11px] text-muted-foreground">Your project folder, zipped</span>
-              </label>
-              <input
-                id="repo-zip"
-                ref={fileRef}
-                type="file"
-                accept=".zip"
-                className="sr-only"
-                onChange={(e) => setFileName(e.target.files?.[0]?.name ?? null)}
-              />
-              <Button size="sm" className="primary h-9" disabled={add.isPending}>
-                {add.isPending ? <><Loader2 className="animate-spin" />Uploading…</> : "Upload ZIP"}
-              </Button>
-            </form>
-          </TabsContent>
-        </Tabs>
-        {error && <Alert variant="destructive" className="mt-2 text-xs">{error.message}</Alert>}
-      </section>
-
-      <div className="flex items-center justify-between px-5 pb-2 pt-5">
-        <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">Repositories</span>
-        {repos.length > 0 && (
-          <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">{repos.length}</span>
+      <div className="px-3">
+        <Link
+          to="/repos"
+          className="back-home flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-fg/[0.04] hover:text-foreground"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />All repositories
+        </Link>
+        {repo && (
+          <div className="current-repo mt-1.5 flex items-center gap-2.5 rounded-xl border border-fg/[0.06] bg-fg/[0.02] p-2.5">
+            <RepoAvatar repo={repo} />
+            <div className="min-w-0">
+              <div className="truncate text-[13px] font-semibold" title={repo.source}>{repo.name}</div>
+              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <LangDot lang={mainLanguage(repo)} />
+                {repo.status === "ready" && <span>· {repo.file_count} files</span>}
+              </div>
+            </div>
+          </div>
         )}
+        <Button className="primary new-chat mt-3 h-9 w-full" onClick={onNewChat}>
+          <Plus />New chat
+        </Button>
       </div>
-      <ul className="repo-list flex-1 space-y-1 overflow-y-auto px-3 pb-3">
-        {loading && <li className="px-2 py-1.5 text-muted-foreground">Loading…</li>}
-        {!loading && repos.length === 0 && (
-          <li className="mx-1 flex flex-col items-center gap-2 rounded-xl border border-dashed border-white/10 px-4 py-6 text-center">
-            <FolderGit2 className="h-6 w-6 text-muted-foreground" />
-            <span className="text-xs text-muted-foreground">No repositories yet.<br />Import one above to get started.</span>
+
+      <div className="flex items-center justify-between px-5 pb-1.5 pt-5">
+        <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Conversations</span>
+        {chats.length > 0 && <span className="rounded-full bg-fg/[0.06] px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">{chats.length}</span>}
+      </div>
+      <ul className="chat-list flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
+        {list.isPending && <li className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading…</li>}
+        {unsaved && (
+          <li>
+            <div className="selected flex items-center gap-2 rounded-lg bg-brand-500/[0.12] px-2.5 py-2 ring-1 ring-inset ring-brand-400/25">
+              <MessageSquare className="h-3.5 w-3.5 shrink-0 text-brand-600" />
+              <span className="truncate text-[13px]">{draftTitle}</span>
+            </div>
           </li>
         )}
-        {repos.map((r) => {
-          const selected = r.id === selectedId;
-          const busy = !["ready", "error"].includes(r.status);
+        {!list.isPending && chats.length === 0 && !unsaved && (
+          <li className="px-2 py-3 text-xs leading-relaxed text-muted-foreground">
+            Your conversations appear here, so you can pick up where you left off.
+          </li>
+        )}
+        {chats.map((c) => {
+          const active = c.id === chatId;
           return (
-            <li key={r.id}>
+            <li key={c.id}>
               <div
                 role="button"
                 tabIndex={0}
-                onClick={() => navigate(repoPath(r.id))}
-                onKeyDown={(e) => e.key === "Enter" && navigate(repoPath(r.id))}
+                title={c.title}
+                onClick={() => onOpenChat(c.id)}
+                onKeyDown={(e) => e.key === "Enter" && onOpenChat(c.id)}
                 className={cn(
-                  "repo-item group relative flex cursor-pointer gap-3 rounded-xl px-2.5 py-2.5 transition-all hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                  selected && "selected bg-gradient-to-r from-neon-500/[0.14] to-transparent ring-1 ring-inset ring-neon-400/25",
+                  "chat-item group flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 transition-colors hover:bg-fg/[0.05] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                  active && "selected bg-brand-500/[0.12] ring-1 ring-inset ring-brand-400/25",
                 )}
               >
-                {selected && <span className="absolute -left-3 top-3 h-6 w-1 rounded-r-full bg-neon-400" />}
-                <RepoAvatar repo={r} />
+                <MessageSquare className={cn("h-3.5 w-3.5 shrink-0", active ? "text-brand-600" : "text-muted-foreground")} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="repo-name truncate text-[13px] font-semibold" title={r.source}>{r.name}</span>
-                    <button
-                      className="icon-btn rounded-md p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/15 hover:text-destructive focus:opacity-100 group-hover:opacity-100"
-                      title="Delete repository"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setToDelete(r);
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  {r.status === "ready" && (
-                    <div className="repo-meta mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-                      <LangDot lang={mainLanguage(r)} />
-                      <span>·</span>
-                      <span>{r.file_count} files · {r.chunk_count} chunks</span>
-                    </div>
-                  )}
-                  {r.status === "error" && (
-                    <div className="repo-meta mt-1 space-y-1.5 text-[11px] text-destructive [overflow-wrap:anywhere]">
-                      <div>Failed: {r.error}</div>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        className="retry-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          retry.mutate(r.id);
-                        }}
-                      >
-                        <RotateCcw />Retry
-                      </Button>
-                    </div>
-                  )}
-                  {busy && (
-                    <>
-                      <div className="repo-meta mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-muted-foreground">
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-neon-300" />
-                        <span className="truncate">{r.message}</span>
-                      </div>
-                      <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.06]">
-                        <div className="h-full rounded-full bg-gradient-to-r from-neon-500 to-neon-400 transition-all" style={{ width: `${r.progress}%` }} />
-                      </div>
-                    </>
-                  )}
+                  <div className="truncate text-[13px]">{c.title}</div>
+                  <div className="text-[10.5px] text-muted-foreground">{ago(c.updated_at)}</div>
                 </div>
+                <button
+                  className="rounded-md p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/15 hover:text-destructive focus:opacity-100 group-hover:opacity-100"
+                  title="Delete this chat"
+                  aria-label={`Delete chat ${c.title}`}
+                  disabled={remove.isPending}
+                  onClick={(e) => { e.stopPropagation(); remove.mutate(c.id); }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
               </div>
             </li>
           );
         })}
       </ul>
 
-      <div className="user-strip m-3 flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.03] p-2.5">
+      <div className="user-strip m-3 flex items-center gap-2.5 rounded-xl border border-fg/[0.06] bg-fg/[0.03] p-2.5">
         <UserAvatar name={user.name} />
         <div className="min-w-0 flex-1">
           <div className="user-name truncate text-[13px] font-semibold" title={user.email}>{user.name}</div>
           <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
         </div>
+        <ThemePicker up />
         <Button variant="ghost" size="icon" className="link-btn h-8 w-8 text-muted-foreground" onClick={onAccount} title="Account settings" aria-label="Account">
           <Settings /><span className="sr-only">Account</span>
         </Button>
@@ -219,28 +137,6 @@ export default function Sidebar({ repos, loading, selectedId, user, onAccount, o
           <LogOut /><span className="sr-only">Log out</span>
         </Button>
       </div>
-
-      <Dialog open={!!toDelete} onOpenChange={(open) => !open && setToDelete(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <div className="mb-2 grid h-11 w-11 place-items-center rounded-full bg-destructive/15 ring-8 ring-destructive/5">
-              <Trash2 className="h-5 w-5 text-destructive" />
-            </div>
-            <DialogTitle>Delete “{toDelete?.name}”?</DialogTitle>
-            <DialogDescription>
-              This removes the code, its search index and all its findings. This cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          {remove.error && <Alert variant="destructive">{(remove.error as Error).message}</Alert>}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setToDelete(null)}>Cancel</Button>
-            <Button variant="destructive" className="confirm-delete" disabled={remove.isPending}
-              onClick={() => toDelete && remove.mutate(toDelete.id)}>
-              {remove.isPending ? "Deleting…" : "Delete repository"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </aside>
   );
 }

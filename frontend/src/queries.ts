@@ -10,6 +10,8 @@ export const keys = {
   file: (repoId: string, path: string) => ["file", repoId, path] as const,
   findings: (repoId: string) => ["findings", repoId] as const,
   schema: (repoId: string) => ["schema", repoId] as const,
+  database: (repoId: string) => ["database", repoId] as const,
+  chats: (repoId: string) => ["chats", repoId] as const,
 };
 
 /** A repo is "busy" while it is importing, syncing or setting up its test environment. */
@@ -51,6 +53,15 @@ export function useFindings(repoId: string) {
 
 export function useSchema(repoId: string) {
   return useQuery({ queryKey: keys.schema(repoId), queryFn: () => api.getSchema(repoId), staleTime: 60_000 });
+}
+
+export function useDatabase(repoId: string) {
+  return useQuery({ queryKey: keys.database(repoId), queryFn: () => api.getDatabase(repoId) });
+}
+
+/** Saved conversations of one repository, newest first. */
+export function useChats(repoId: string) {
+  return useQuery({ queryKey: keys.chats(repoId), queryFn: () => api.listChats(repoId) });
 }
 
 /** Shortcut for "this data changed on the server, reload it". */

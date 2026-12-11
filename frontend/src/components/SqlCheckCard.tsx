@@ -4,9 +4,12 @@ import { Check, CheckCircle2, Copy, XCircle } from "lucide-react";
 import { SqlCheck } from "../api";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
+import { RunQuery } from "./QueryResultTable";
+
+const READ_ONLY = ["SELECT", "UNION", "INTERSECT", "EXCEPT"];
 
 /** Result of validating a SQL query against the repository schema. */
-export default function SqlCheckCard({ checks }: { checks: SqlCheck[] }) {
+export default function SqlCheckCard({ checks, repoId }: { checks: SqlCheck[]; repoId?: string }) {
   const c = checks[checks.length - 1];
   const [copied, setCopied] = useState(false);
   const html = hljs.highlight(c.formatted || c.sql, { language: "sql", ignoreIllegals: true }).value;
@@ -39,7 +42,7 @@ export default function SqlCheckCard({ checks }: { checks: SqlCheck[] }) {
       {c.errors.length > 0 && (
         <ul className="sql-issues space-y-1">
           {c.errors.map((e, i) => (
-            <li key={i} className="err text-red-300">
+            <li key={i} className="err text-red-600">
               <span className="kind mr-1 rounded bg-destructive/20 px-1.5 py-px text-[11px] font-semibold uppercase">{e.kind}</span>
               {e.message}
               {e.line ? <span className="text-muted-foreground"> (line {e.line}, col {e.col})</span> : null}
@@ -79,6 +82,9 @@ export default function SqlCheckCard({ checks }: { checks: SqlCheck[] }) {
           <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
         </pre>
       </div>
+      {repoId && c.valid && c.statement_types.length === 1 && READ_ONLY.includes(c.statement_types[0]) && (
+        <RunQuery repoId={repoId} sql={c.sql} />
+      )}
     </div>
   );
 }

@@ -2,36 +2,81 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Premium dark theme (deep navy-black, violet/indigo accent). Values are HSL triples. */
+/* Bright, airy light themes with ONE accent colour each (no two-colour gradients). Picked in the
+   app (palette button) and saved in the browser. HSL triples for the shadcn tokens; RGB channels
+   for --brand-* (the accent scale, 100 = palest ... 900 = deepest). */
 @layer base {
+  :root,
+  [data-theme="violet"] {
+    --brand-100: 237 233 254; --brand-200: 221 214 254; --brand-300: 196 181 253; --brand-400: 167 139 250;
+    --brand-500: 139 92 246; --brand-600: 124 58 237; --brand-700: 109 40 217; --brand-900: 76 29 149;
+    --background: 250 60% 98.5%;
+    --secondary: 250 45% 96%;
+    --muted: 250 40% 96%;
+    --accent: 258 90% 95.5%;
+    --accent-foreground: 262 70% 44%;
+    --primary: 262 83% 58%;
+    --ring: 262 83% 58%;
+    --border: 250 28% 90%;
+    --input: 250 24% 86%;
+  }
+  [data-theme="blue"] {
+    --brand-100: 219 234 254; --brand-200: 191 219 254; --brand-300: 147 197 253; --brand-400: 96 165 250;
+    --brand-500: 59 130 246; --brand-600: 37 99 235; --brand-700: 29 78 216; --brand-900: 30 58 138;
+    --background: 214 70% 98.5%;
+    --secondary: 214 50% 96%;
+    --muted: 214 45% 96%;
+    --accent: 214 95% 95.5%;
+    --accent-foreground: 221 75% 42%;
+    --primary: 221 83% 53%;
+    --ring: 221 83% 53%;
+    --border: 214 32% 90%;
+    --input: 214 26% 86%;
+  }
+  [data-theme="rose"] {
+    --brand-100: 255 228 230; --brand-200: 254 205 211; --brand-300: 253 164 175; --brand-400: 251 113 133;
+    --brand-500: 244 63 94; --brand-600: 225 29 72; --brand-700: 190 18 60; --brand-900: 136 19 55;
+    --background: 350 60% 98.5%;
+    --secondary: 350 45% 96.5%;
+    --muted: 350 40% 96.5%;
+    --accent: 350 90% 96%;
+    --accent-foreground: 345 72% 42%;
+    --primary: 347 77% 50%;
+    --ring: 347 77% 50%;
+    --border: 350 26% 91%;
+    --input: 350 20% 87%;
+  }
+  [data-theme="emerald"] {
+    --brand-100: 209 250 229; --brand-200: 167 243 208; --brand-300: 110 231 183; --brand-400: 52 211 153;
+    --brand-500: 16 185 129; --brand-600: 5 150 105; --brand-700: 4 120 87; --brand-900: 6 78 59;
+    --background: 150 40% 98.5%;
+    --secondary: 150 30% 95.5%;
+    --muted: 150 28% 95.5%;
+    --accent: 152 60% 94%;
+    --accent-foreground: 161 80% 26%;
+    --primary: 161 94% 30%;
+    --ring: 161 94% 30%;
+    --border: 150 18% 89%;
+    --input: 150 14% 85%;
+  }
   :root {
-    /* Black with neon greens #187E5F / #0B5844 / #00381F. Values are HSL triples. */
-    --background: 0 0% 0%;
-    --foreground: 150 20% 94%;
-    --card: 160 60% 4%;
-    --card-foreground: 150 20% 94%;
-    --popover: 160 55% 5%;
-    --popover-foreground: 150 20% 94%;
-    --primary: 162 68% 29%;
+    --foreground: 230 28% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 230 28% 12%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 230 28% 12%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 160 35% 9%;
-    --secondary-foreground: 150 20% 94%;
-    --muted: 160 35% 7%;
-    --muted-foreground: 155 14% 64%;
-    --accent: 162 70% 11%;
-    --accent-foreground: 157 55% 62%;
-    --destructive: 0 78% 62%;
+    --secondary-foreground: 230 28% 12%;
+    --muted-foreground: 230 9% 44%;
+    --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
-    --success: 152 62% 46%;
+    --success: 152 65% 34%;
     --success-foreground: 0 0% 100%;
-    --warning: 38 92% 56%;
-    --warning-foreground: 30 30% 10%;
-    --border: 162 45% 13%;
-    --input: 162 45% 16%;
-    --ring: 160 60% 40%;
-    --code: 0 0% 2%;
+    --warning: 32 95% 42%;
+    --warning-foreground: 0 0% 100%;
+    --code: 0 0% 100%;
     --radius: 0.75rem;
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   * {
@@ -49,89 +94,98 @@
     font-size: 14px;
     font-feature-settings: "cv11", "ss01", "ss03";
   }
+  /* Headings use the display face (Plus Jakarta Sans). */
+  h1, h2, .font-display {
+    font-family: theme("fontFamily.display");
+    letter-spacing: -0.02em;
+  }
   code, pre, kbd {
     @apply font-mono;
   }
   ::selection {
-    background: hsl(var(--primary) / 0.35);
+    background: rgb(var(--brand-200));
+    color: hsl(var(--foreground));
   }
 }
 
 @layer components {
-  /* Soft violet glow behind the app, like a lit studio backdrop. */
-  .app-backdrop {
-    background: #000000;
+  /* Page background: ONE even colour across the whole screen (left and right match);
+     panels sit on it and are separated only by thin lines. */
+  .app-backdrop,
+  .brand-backdrop {
+    background: hsl(var(--background));
   }
   /* Faint grid used on hero areas. */
   .bg-grid {
     background-image:
-      linear-gradient(hsl(var(--foreground) / 0.035) 1px, transparent 1px),
-      linear-gradient(90deg, hsl(var(--foreground) / 0.035) 1px, transparent 1px);
-    background-size: 36px 36px;
+      linear-gradient(rgb(var(--brand-900) / 0.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--brand-900) / 0.04) 1px, transparent 1px);
+    background-size: 44px 44px;
   }
+  /* See-through frosted panels. */
   .glass {
-    @apply border border-white/[0.07] bg-card/70 backdrop-blur-xl;
+    @apply backdrop-blur-xl;
+    background-color: rgb(255 255 255 / 0.66);
+    border: 1px solid hsl(var(--foreground) / 0.07);
+    box-shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 16px 40px -22px rgb(var(--brand-900) / 0.25);
   }
+  /* Accent-coloured words in headings: one solid colour. */
   .text-gradient {
-    background-image: linear-gradient(90deg, #ffffff, #a6e9cf 45%, #62d0a7);
-    @apply bg-clip-text text-transparent;
+    color: rgb(var(--brand-600));
   }
-  /* ---- Neon greens: #187E5F (main), #0B5844, #00381F ---- */
-  .neon-backdrop {
-    background: #000000;
-  }
-  .brand-gradient,
-  .neon-gradient {
-    background-image: linear-gradient(135deg, #2fa87e 0%, #187E5F 45%, #0B5844 100%);
-    box-shadow: 0 0 22px rgb(24 126 95 / 0.55), 0 0 2px rgb(98 208 167 / 0.9);
-  }
-  .glass {
-    background-color: rgb(0 56 31 / 0.22);
-    border-color: rgb(24 126 95 / 0.30);
-  }
-  .auth-page .glass {
-    background-color: rgb(0 56 31 / 0.35);
-    border-color: rgb(24 126 95 / 0.35);
+  /* Solid accent surfaces: logo tile, icon tiles, the thin bar on top of the login card. */
+  .brand-gradient {
+    background-color: rgb(var(--brand-600));
+    box-shadow: 0 6px 16px -6px rgb(var(--brand-600) / 0.5);
   }
   .auth-page .auth-card {
-    border-color: rgb(24 126 95 / 0.6);
-    box-shadow: 0 0 0 1px rgb(24 126 95 / 0.25), 0 0 40px rgb(24 126 95 / 0.30), 0 30px 80px -20px rgb(0 0 0 / 0.8);
-  }
-  .auth-page .text-gradient {
-    text-shadow: 0 0 40px rgb(24 126 95 / 0.55);
+    background: rgb(255 255 255 / 0.78);
+    @apply backdrop-blur-xl;
+    border-color: hsl(var(--foreground) / 0.08);
+    box-shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 30px 70px -30px rgb(var(--brand-900) / 0.35);
   }
   input:not([type="checkbox"]):not([type="file"]), textarea, select {
-    background-color: rgb(0 26 14 / 0.7);
-    border-color: rgb(11 88 68 / 0.9);
+    background-color: rgb(255 255 255 / 0.85);
+    border-color: hsl(var(--input));
+    transition: border-color 0.15s, box-shadow 0.15s;
   }
   .input-row textarea {
     background-color: transparent;
   }
-  input:focus-visible, textarea:focus-visible {
-    border-color: #187E5F;
-    box-shadow: 0 0 0 4px rgb(24 126 95 / 0.22), 0 0 16px rgb(24 126 95 / 0.40);
+  input:focus-visible, textarea:focus-visible, select:focus-visible {
+    border-color: rgb(var(--brand-500));
+    box-shadow: 0 0 0 3px rgb(var(--brand-500) / 0.18);
+    outline: none;
   }
   .input-row textarea:focus-visible {
     box-shadow: none;
   }
+  .input-row:focus-within {
+    border-color: rgb(var(--brand-400) / 0.7);
+    box-shadow: 0 0 0 3px rgb(var(--brand-500) / 0.12), 0 16px 40px -22px rgb(var(--brand-900) / 0.25);
+  }
   .tabs {
-    background-color: rgb(0 26 14 / 0.6);
-    border-color: rgb(11 88 68 / 0.7);
+    background-color: hsl(var(--foreground) / 0.04);
+    border: 1px solid hsl(var(--border));
   }
   [role="tab"][data-state="active"],
   .view-tabs a.active {
-    background-color: rgb(24 126 95 / 0.32);
-    box-shadow: inset 0 0 0 1px rgb(98 208 167 / 0.35), 0 0 14px rgb(24 126 95 / 0.40);
+    background-color: #fff;
+    color: rgb(var(--brand-700));
+    box-shadow: 0 1px 3px rgb(16 24 40 / 0.10), inset 0 0 0 1px rgb(var(--brand-500) / 0.18);
   }
+  /* Primary buttons: one solid accent colour. */
   button.primary:not(.bg-destructive) {
-    background-image: linear-gradient(180deg, #1f9a74, #187E5F 50%, #0B5844);
-    box-shadow: 0 0 22px rgb(24 126 95 / 0.5), inset 0 1px 0 rgb(255 255 255 / 0.18);
+    background-color: rgb(var(--brand-600));
+    background-image: none;
+    color: #fff;
+    box-shadow: 0 6px 16px -8px rgb(var(--brand-600) / 0.7);
   }
   button.primary:not(.bg-destructive):hover {
-    box-shadow: 0 0 32px rgb(24 126 95 / 0.8), inset 0 1px 0 rgb(255 255 255 / 0.22);
+    background-color: rgb(var(--brand-700));
   }
 
-  /* Thin bright line along the top edge of glass cards. */
+  /* Soft highlight along the top edge of cards. */
   .edge-light {
     position: relative;
   }
@@ -141,24 +195,39 @@
     inset: 0 0 auto 0;
     height: 1px;
     border-radius: inherit;
-    background: linear-gradient(90deg, transparent, hsl(0 0% 100% / 0.14), transparent);
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.9), transparent);
     pointer-events: none;
   }
 
   /* Clickable `path:12-20` citations in answers, findings and schema tables. */
   .citation {
-    @apply inline-flex items-center rounded-md border border-primary/30 bg-primary/10 px-1.5 py-px
-      font-mono text-[0.82em] text-accent-foreground transition-all hover:border-primary/60 hover:bg-primary/20;
+    @apply inline-flex items-center rounded-md border px-1.5 py-px font-mono text-[0.82em] transition-all;
+    border-color: rgb(var(--brand-500) / 0.25);
+    background-color: rgb(var(--brand-500) / 0.07);
+    color: rgb(var(--brand-700));
+  }
+  .citation:hover {
+    border-color: rgb(var(--brand-500) / 0.5);
+    background-color: rgb(var(--brand-500) / 0.14);
   }
 
   /* Answers are Markdown: the typography plugin styles them, these refine it for code. */
   .answer {
-    @apply prose prose-invert prose-sm max-w-none leading-relaxed prose-headings:mb-2 prose-headings:mt-5
-      prose-headings:font-semibold prose-p:my-2 prose-a:text-accent-foreground prose-strong:text-foreground
+    @apply prose prose-sm max-w-none leading-relaxed prose-headings:mb-2 prose-headings:mt-5
+      prose-headings:font-semibold prose-p:my-2 prose-strong:text-foreground
       prose-li:my-0.5 prose-pre:my-0 prose-pre:bg-transparent prose-pre:p-0 prose-th:text-foreground;
+    --tw-prose-body: hsl(var(--foreground) / 0.86);
+    --tw-prose-headings: hsl(var(--foreground));
+    --tw-prose-links: rgb(var(--brand-700));
+    --tw-prose-bullets: rgb(var(--brand-500));
+    --tw-prose-counters: rgb(var(--brand-600));
+    /* the plugin assumes dark code blocks and would draw code text pale grey */
+    --tw-prose-code: hsl(var(--foreground));
+    --tw-prose-pre-code: hsl(var(--foreground));
+    --tw-prose-pre-bg: transparent;
   }
   .answer :not(pre) > code {
-    @apply rounded-md border border-white/[0.06] bg-secondary px-1.5 py-0.5 text-[0.84em] font-normal before:content-none after:content-none;
+    @apply rounded-md border border-fg/[0.08] bg-secondary px-1.5 py-0.5 text-[0.84em] font-normal before:content-none after:content-none;
   }
   .answer table {
     @apply block overflow-x-auto;
@@ -184,19 +253,26 @@
 
 /* Code viewer lines: highlighted citation range and untested (coverage) lines. */
 .code-line.hit {
-  background: linear-gradient(90deg, hsl(var(--primary) / 0.22), hsl(var(--primary) / 0.08));
-  box-shadow: inset 2px 0 0 hsl(var(--primary));
+  background: rgb(var(--brand-500) / 0.10);
+  box-shadow: inset 2px 0 0 rgb(var(--brand-600));
 }
 .code-line.miss {
-  background: hsl(var(--destructive) / 0.12);
+  background: hsl(var(--destructive) / 0.08);
   box-shadow: inset 2px 0 0 hsl(var(--destructive));
 }
 .code-line.miss .ln {
   color: hsl(var(--destructive));
 }
 
-/* Quiet scrollbars that match the dark theme. */
+/* Quiet scrollbars. */
 * {
   scrollbar-width: thin;
   scrollbar-color: hsl(var(--border)) transparent;
+}
+
+/* Fields with a validation error (aria-invalid="true"): red border, also while focused. */
+input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="true"],
+input[aria-invalid="true"]:focus-visible, textarea[aria-invalid="true"]:focus-visible {
+  border-color: hsl(var(--destructive)) !important; /* beats the general input border rule */
+  box-shadow: 0 0 0 3px hsl(var(--destructive) / 0.12);
 }

@@ -5,7 +5,7 @@ import rehypeHighlight from "rehype-highlight";
 import { useMutation } from "@tanstack/react-query";
 import {
   ArrowUp, Bot, Bug, Check, ClipboardList, Copy, Database, Download, FileText, FlaskConical, Lightbulb, Loader2,
-  MessageSquare, Search, Sparkles, Square, Trash2,
+  MessageSquare, Search, Sparkles, Square,
 } from "lucide-react";
 import { AgentEvent, api, ChatMessage, Mode, Repo, SqlCheck, streamChat, TestRun } from "../api";
 import { useRefresh } from "../queries";
@@ -286,6 +286,7 @@ function ExecutionBanner({ repo }: { repo: Repo }) {
 
 export default function ChatPanel({
   repo,
+  chatId,
   turns,
   setTurns,
   onCite,
@@ -295,17 +296,17 @@ export default function ChatPanel({
   onShowFindings,
 }: {
   repo: Repo;
+  chatId: string; // the conversation this panel shows (saved in the chat history)
   turns: Turn[];
-  setTurns: (repoId: string, updater: (t: Turn[]) => Turn[]) => void;
+  setTurns: (chatId: string, updater: (t: Turn[]) => Turn[]) => void;
   onCite: (t: FileTarget) => void;
   queued?: QueuedPrompt | null;
   onQueuedConsumed?: () => void;
   openFile?: string | null; // file currently shown in the code viewer
   onShowFindings?: () => void;
 }) {
-  const repoId = repo.id;
   const refresh = useRefresh();
-  const update = (fn: (t: Turn[]) => Turn[]) => setTurns(repoId, fn);
+  const update = (fn: (t: Turn[]) => Turn[]) => setTurns(chatId, fn);
   const [mode, setMode] = useState<Mode>("ask");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -410,14 +411,14 @@ export default function ChatPanel({
         {turns.length === 0 && (
           <div className="empty-chat mx-auto mt-8 max-w-2xl text-center">
             <div className="relative mx-auto mb-5 h-14 w-14">
-              <div className="absolute inset-0 rounded-2xl bg-neon-500/40 blur-xl" />
+              <div className="absolute inset-0 rounded-2xl bg-brand-500/40 blur-xl" />
               <div className="brand-gradient relative grid h-14 w-14 place-items-center rounded-2xl ring-1 ring-inset ring-white/20">
                 <Sparkles className="h-6 w-6 text-white" />
               </div>
             </div>
-            <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">What do you want to know about <span className="text-gradient">{repo.name}</span>?</h2>
+            <h2 className="text-2xl font-medium tracking-tight sm:text-[28px]">Ask anything about <span className="text-gradient italic">{repo.name}</span></h2>
             <p className="mx-auto mt-2 max-w-lg text-sm text-muted-foreground">
-              RepoLens searches, greps and reads the code before answering, and cites exact lines you can click.
+              Every answer is researched in the source code and cites the exact lines it relies on.
             </p>
             <div className="examples mt-7 grid gap-2.5 text-left sm:grid-cols-2">
               {MODES.map((m) => {
@@ -425,10 +426,10 @@ export default function ChatPanel({
                 return (
                   <button
                     key={m.id}
-                    className="group flex items-start gap-3 rounded-xl text-left border border-white/[0.07] bg-white/[0.02] p-3.5 text-sm transition-all hover:-translate-y-0.5 hover:border-neon-400/30 hover:bg-white/[0.04]"
+                    className="group flex items-start gap-3 rounded-xl text-left border border-fg/[0.07] bg-fg/[0.02] p-3.5 text-sm transition-all hover:-translate-y-0.5 hover:border-brand-400/30 hover:bg-fg/[0.04]"
                     onClick={() => { setMode(m.id); send(m.examples[0], m.id); }}
                   >
-                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-neon-500/10 text-neon-300 ring-1 ring-inset ring-neon-400/20">
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-brand-500/10 text-brand-600 ring-1 ring-inset ring-brand-400/20">
                       <Icon className="h-4 w-4" />
                     </span>
                     <span className="min-w-0">
@@ -445,25 +446,25 @@ export default function ChatPanel({
           {turns.map((t, i) =>
             t.role === "user" ? (
               <div key={i} className="flex justify-end gap-3">
-                <div className="msg user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md border border-neon-400/20 bg-gradient-to-br from-neon-500/20 to-neon-500/10 px-4 py-2.5 shadow-lg shadow-black/20 [overflow-wrap:anywhere]">
+                <div className="msg user max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md border border-brand-500/20 bg-brand-500/[0.08] px-4 py-2.5 shadow-lg shadow-black/[0.07] [overflow-wrap:anywhere]">
                   {t.mode && t.mode !== "ask" && <Badge className="tag mr-2 align-[1px]">{modeLabel(t.mode)}</Badge>}
                   {t.content}
                 </div>
               </div>
             ) : (
               <div key={i} className="flex gap-3.5">
-                <span className="brand-gradient mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg shadow-md shadow-neon-900/40 ring-1 ring-inset ring-white/20">
+                <span className="brand-gradient mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg shadow-md shadow-brand-900/40 ring-1 ring-inset ring-white/20">
                   <Bot className="h-4 w-4 text-white" />
                 </span>
               <div className="msg assistant min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {!!t.steps?.length && (
-                  <details className="steps group/steps mb-3 w-fit max-w-full rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-1.5 text-xs text-muted-foreground" open={t.pending}>
+                  <details className="steps group/steps mb-3 w-fit max-w-full rounded-lg border border-fg/[0.06] bg-fg/[0.02] px-3 py-1.5 text-xs text-muted-foreground" open={t.pending}>
                     <summary className="flex cursor-pointer select-none items-center gap-1.5">
-                      {t.pending ? <Loader2 className="h-3.5 w-3.5 animate-spin text-neon-300" /> : <Search className="h-3.5 w-3.5" />}
+                      {t.pending ? <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-600" /> : <Search className="h-3.5 w-3.5" />}
                       {t.pending ? "Working… " : "Explored "}
                       {t.steps.length} step{t.steps.length > 1 ? "s" : ""}
                     </summary>
-                    <ol className="mb-1 mt-2 space-y-1 border-l border-white/10 pl-3">
+                    <ol className="mb-1 mt-2 space-y-1 border-l border-fg/10 pl-3">
                       {t.steps.map((s, j) => <li key={j} title={s.preview} className="truncate font-mono text-[11px]">{toolLabel(s)}</li>)}
                     </ol>
                   </details>
@@ -471,15 +472,15 @@ export default function ChatPanel({
                 {t.pending && !t.steps?.length && !t.draft && (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <span className="flex gap-1">
-                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-neon-300 [animation-delay:-0.3s]" />
-                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-neon-300 [animation-delay:-0.15s]" />
-                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-neon-300" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-500 [animation-delay:-0.3s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-500 [animation-delay:-0.15s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-500" />
                     </span>
                     Thinking
                   </div>
                 )}
                 {!!t.testRuns?.length && <TestRunCard runs={t.testRuns} repoId={repo.id} onOpen={onCite} />}
-                {!!t.sqlChecks?.length && <SqlCheckCard checks={t.sqlChecks} />}
+                {!!t.sqlChecks?.length && <SqlCheckCard checks={t.sqlChecks} repoId={repo.id} />}
                 {t.content && <Markdown text={t.content} onCite={onCite} />}
                 {t.findingsAdded && <FindingsNote info={t.findingsAdded} onOpen={onShowFindings} />}
                 {t.content && !t.pending && <AnswerActions turn={t} repoName={repo.name} />}
@@ -533,7 +534,7 @@ export default function ChatPanel({
             )}
           </div>
         )}
-        <div className="input-row glass rounded-2xl p-2 shadow-2xl shadow-black/50 transition-colors focus-within:border-neon-400/40">
+        <div className="input-row glass rounded-2xl p-2 shadow-2xl shadow-black/[0.07] transition-colors focus-within:border-brand-400/40">
           <Textarea
             rows={2}
             className="min-h-[56px] resize-none border-0 bg-transparent px-2.5 text-[14px] shadow-none focus-visible:ring-0"
@@ -559,8 +560,8 @@ export default function ChatPanel({
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-all",
                       m.id === mode
-                        ? "active bg-neon-500/15 text-neon-200 ring-1 ring-inset ring-neon-400/30"
-                        : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground",
+                        ? "active bg-brand-500/15 text-brand-700 ring-1 ring-inset ring-brand-400/30"
+                        : "text-muted-foreground hover:bg-fg/[0.05] hover:text-foreground",
                     )}
                   >
                     <Icon className="hidden h-3.5 w-3.5 2xl:block" />
@@ -569,12 +570,6 @@ export default function ChatPanel({
                 );
               })}
             </div>
-            {turns.length > 0 && (
-              <Button variant="ghost" size="icon" className="clear h-8 w-8 text-muted-foreground" title="Clear chat" aria-label="Clear chat"
-                onClick={() => update(() => [])} disabled={busy}>
-                <Trash2 /><span className="sr-only">Clear chat</span>
-              </Button>
-            )}
             {busy ? (
               <Button className="primary h-8 rounded-lg px-3" variant="destructive" onClick={() => abortRef.current?.abort()}>
                 <Square className="fill-current" />Stop
@@ -587,7 +582,7 @@ export default function ChatPanel({
           </div>
         </div>
         <p className="mt-2 text-center text-[11px] text-muted-foreground/70">
-          Enter to send · Shift+Enter for a new line · Answers are grounded in this repository's code
+          Enter to send · Shift + Enter for a new line · Answers are grounded in this repository's source
         </p>
        </div>
       </div>

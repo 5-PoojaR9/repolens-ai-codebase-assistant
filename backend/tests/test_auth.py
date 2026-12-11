@@ -208,3 +208,54 @@ def test_reset_email_falls_back_to_the_terminal(monkeypatch, caplog):
         mailer.send_password_reset("abc@example.com", "Abc", "tok123")
     assert "http://localhost:5173/reset-password?token=tok123" in caplog.text
     assert "abc@example.com" not in caplog.text and "ab***@example.com" in caplog.text
+
+
+def test_keep_me_signed_in_controls_how_long_the_login_lasts(env):
+    c = client()
+    signup(c, email="keep@example.com")
+    c.post("/api/auth/logout")
+
+    short = c.post("/api/auth/login", json={"email": "keep@example.com", "password": "secret-pass-1"})
+    cookie = short.headers["set-cookie"].lower()
+    assert short.status_code == 200 and "max-age" not in cookie and "expires" not in cookie  # ends with the browser
+
+    long = c.post("/api/auth/login", json={"email": "keep@example.com", "password": "secret-pass-1", "remember": True})
+    assert f"max-age={14 * 24 * 3600}" in long.headers["set-cookie"].lower()
+    assert c.get("/api/account").status_code == 200
+
+
+def test_email_provider_typos_are_caught():
+    from app.services.auth import email_typo_suggestion as fix
+
+    assert fix("pooja@gmoul.com") == "pooja@gmail.com"
+    assert fix("pooja@gmial.com") == "pooja@gmail.com"
+    assert fix("pooja@gmail.con") == "pooja@gmail.com"
+    assert fix("a@hotmial.com") == "a@hotmail.com"
+    assert fix("a@outlok.com") == "a@outlook.com"
+    assert fix("a@yaho.com") == "a@yahoo.com"
+    for fine in ["pooja@gmail.com", "a@yahoo.co.in", "a@yahoo.de", "a@company.com", "a@example.com",
+                 "a@university.edu", "a@me.com", "a@mail.example.org"]:
+        assert fix(fine) is None, fine
+
+
+def test_signup_with_a_mistyped_provider_is_refused(env):
+    c = client()
+    r = c.post("/api/auth/register", json={"name": "P", "email": "pooja@gmoul.com", "password": "secret-pass-1"})
+    assert r.status_code == 400 and "Did you mean pooja@gmail.com?" in r.json()["detail"]
+    signup(c, email="pooja@gmail.com")
+    r = c.patch("/api/account", json={"current_password": "secret-pass-1", "email": "pooja@hotmial.com"})
+    assert r.status_code == 400 and "hotmail.com" in r.json()["detail"]
+
+
+def test_only_allowed_email_providers_can_sign_up(env, monkeypatch):
+    monkeypatch.setattr(rs.settings, "allowed_email_domains", ["gmail.com", "yahoo.com", "outlook.com"])
+    c = client()
+    for bad in ["pooja@yollo.com", "pooja@company.com", "pooja@example.com"]:
+        r = c.post("/api/auth/register", json={"name": "P", "email": bad, "password": "secret-pass-1"})
+        assert r.status_code == 400 and "supported provider: gmail.com, yahoo.com, outlook.com" in r.json()["detail"], bad
+    r = c.post("/api/auth/register", json={"name": "P", "email": "pooja@gmoul.com", "password": "secret-pass-1"})
+    assert "Did you mean pooja@gmail.com?" in r.json()["detail"]          # typos still get the suggestion
+    signup(c, email="Pooja@Gmail.com")                                    # allowed (case does not matter)
+    r = c.patch("/api/account", json={"current_password": "secret-pass-1", "email": "pooja@yollo.com"})
+    assert r.status_code == 400                                           # changing email is checked too
+    assert c.get("/api/health").json()["email_domains"] == ["gmail.com", "yahoo.com", "outlook.com"]

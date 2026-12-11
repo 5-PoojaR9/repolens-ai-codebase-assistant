@@ -39,11 +39,16 @@ class LoopState(TypedDict, total=False):
     calls: list[dict]          # tool calls requested by the latest model turn
     content: str               # text of the latest model turn
     give_up_tools: bool        # the model keeps producing invalid tool calls
+    read_code: bool            # read_file was used at least once
+    regrounded: bool           # the "read the code first" check already sent the model back once
+    reground: bool             # this turn: draft answer rejected, ask the model again
 
 
 def build_tool_loop(chat, tool_defs: list[dict], execute: Callable[[str, dict], str], max_steps: int):
     """Compile the tool-calling loop for an OpenAICompatibleChat instance."""
-    from app.services.llm import FINAL_NUDGE, STEPS_LEFT_NUDGE
+    from app.services.llm import FINAL_NUDGE, READ_CODE_NUDGE, STEPS_LEFT_NUDGE
+
+    can_read = any(t.get("function", {}).get("name") == "read_file" for t in tool_defs)
 
     def stream_turn(messages, tools, tool_choice) -> tuple[str, list[dict]]:
         """One streamed model turn; forwards tokens to the UI as they arrive."""
@@ -72,11 +77,19 @@ def build_tool_loop(chat, tool_defs: list[dict], execute: Callable[[str, dict], 
             log.warning("Giving up on tool calls after repeated invalid output: %s", str(e)[:160])
             get_stream_writer()({"type": "reset"})
             return {"give_up_tools": True, "calls": []}
+        if not calls and can_read and state["step"] > 0 and not state.get("read_code")                 and not state.get("regrounded") and state["step"] < max_steps - 1:
+            # Grounding check: it searched but never opened a file, so the answer rests on
+            # search snippets (which is how confident wrong answers happen). Send it back once.
+            get_stream_writer()({"type": "reset"})
+            messages.append({"role": "assistant", "content": content})
+            messages.append({"role": "user", "content": READ_CODE_NUDGE})
+            return {"messages": messages, "calls": [], "content": "", "reground": True,
+                    "regrounded": True}
         if not calls:
             get_stream_writer()({"type": "answer", "content": content})
         elif content:
             get_stream_writer()({"type": "reset"})  # text before a tool call was thinking aloud
-        return {"messages": messages, "calls": calls, "content": content}
+        return {"messages": messages, "calls": calls, "content": content, "reground": False}
 
     def tools(state: LoopState) -> LoopState:
         write = get_stream_writer()
@@ -102,10 +115,11 @@ def build_tool_loop(chat, tool_defs: list[dict], execute: Callable[[str, dict], 
                 result = execute(c["name"], args)
             write({"type": "tool_result", "name": c["name"], "preview": result[:400]})
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
+        read_code = state.get("read_code") or any(c["name"] == "read_file" for c in calls)
         step = state["step"] + 1
         if max_steps - step == 2:  # warn before the budget runs out, so the model wraps up
             messages.append({"role": "user", "content": STEPS_LEFT_NUDGE})
-        return {"messages": messages, "step": step, "calls": []}
+        return {"messages": messages, "step": step, "calls": [], "read_code": read_code}
 
     def final_answer(state: LoopState) -> LoopState:
         # Some models ignore tool_choice="none" and call a tool anyway, which the API rejects.
@@ -118,6 +132,8 @@ def build_tool_loop(chat, tool_defs: list[dict], execute: Callable[[str, dict], 
     def after_agent(state: LoopState) -> str:
         if state.get("give_up_tools"):
             return "final_answer"
+        if state.get("reground"):
+            return "agent"
         return "tools" if state.get("calls") else END
 
     def after_tools(state: LoopState) -> str:
@@ -128,7 +144,7 @@ def build_tool_loop(chat, tool_defs: list[dict], execute: Callable[[str, dict], 
     graph.add_node("tools", tools)
     graph.add_node("final_answer", final_answer)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", after_agent, ["tools", "final_answer", END])
+    graph.add_conditional_edges("agent", after_agent, ["agent", "tools", "final_answer", END])
     graph.add_conditional_edges("tools", after_tools, ["agent", "final_answer"])
     graph.add_edge("final_answer", END)
     return graph.compile()

@@ -18,16 +18,16 @@ const MAX_ROWS = 300;
 const FIND_BUGS_PROMPT = "Find the bugs in this project.";
 
 const SEV_CHIP: Record<Severity, string> = {
-  critical: "data-[on=true]:border-fuchsia-500/40 data-[on=true]:bg-gradient-to-br data-[on=true]:from-fuchsia-500/20 data-[on=true]:to-transparent data-[on=true]:text-fuchsia-300",
-  high: "data-[on=true]:border-rose-500/30 data-[on=true]:bg-gradient-to-br data-[on=true]:from-rose-500/15 data-[on=true]:to-transparent data-[on=true]:text-rose-300",
-  medium: "data-[on=true]:border-amber-500/30 data-[on=true]:bg-gradient-to-br data-[on=true]:from-amber-500/15 data-[on=true]:to-transparent data-[on=true]:text-amber-300",
-  low: "data-[on=true]:border-sky-500/30 data-[on=true]:bg-gradient-to-br data-[on=true]:from-sky-500/15 data-[on=true]:to-transparent data-[on=true]:text-sky-300",
+  critical: "data-[on=true]:border-fuchsia-500/40 data-[on=true]:bg-fuchsia-500/10 data-[on=true]:text-fuchsia-700",
+  high: "data-[on=true]:border-rose-500/30 data-[on=true]:bg-rose-500/10 data-[on=true]:text-rose-700",
+  medium: "data-[on=true]:border-amber-500/30 data-[on=true]:bg-amber-500/10 data-[on=true]:text-amber-700",
+  low: "data-[on=true]:border-sky-500/30 data-[on=true]:bg-sky-500/10 data-[on=true]:text-sky-700",
 };
 const SEV_DOT: Record<Severity, string> = {
-  critical: "bg-fuchsia-400 shadow-[0_0_10px] shadow-fuchsia-400/70",
-  high: "bg-rose-400 shadow-[0_0_10px] shadow-rose-400/70",
-  medium: "bg-amber-400 shadow-[0_0_10px] shadow-amber-400/70",
-  low: "bg-sky-400 shadow-[0_0_10px] shadow-sky-400/70",
+  critical: "bg-fuchsia-500",
+  high: "bg-rose-500",
+  medium: "bg-amber-500",
+  low: "bg-sky-500",
 };
 const SEV_EDGE: Record<Severity, string> = {
   critical: "before:bg-fuchsia-500", high: "before:bg-rose-500", medium: "before:bg-amber-500", low: "before:bg-sky-500",
@@ -125,7 +125,7 @@ export default function FindingsPanel({
 
   return (
     <div className="findings flex min-h-0 flex-1 flex-col">
-      <div className="findings-head flex flex-wrap items-center gap-2 border-b border-white/[0.06] px-5 pb-4 pt-5">
+      <div className="findings-head flex flex-wrap items-center gap-2 border-b border-fg/[0.06] px-5 pb-4 pt-5">
         <div className="min-w-0">
           <h2 className="text-lg font-semibold tracking-tight">Findings</h2>
           <div className="findings-meta text-xs text-muted-foreground">
@@ -154,7 +154,7 @@ export default function FindingsPanel({
             key={sev}
             data-on={severities.has(sev)}
             className={cn(
-              "sev-chip group relative overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-3 text-left capitalize text-muted-foreground opacity-50 transition-all hover:opacity-80 data-[on=true]:opacity-100",
+              "sev-chip group relative overflow-hidden rounded-xl border border-fg/[0.06] bg-fg/[0.02] px-4 py-3 text-left capitalize text-muted-foreground opacity-50 transition-all hover:opacity-80 data-[on=true]:opacity-100",
               sev, severities.has(sev) && "on", SEV_CHIP[sev],
             )}
             onClick={() => toggle(sev)}
@@ -167,7 +167,7 @@ export default function FindingsPanel({
         ))}
       </div>
 
-      <div className="findings-filters flex flex-wrap items-center gap-3 border-b border-white/[0.06] px-5 py-3">
+      <div className="findings-filters flex flex-wrap items-center gap-3 border-b border-fg/[0.06] px-5 py-3">
         <select
           className="h-8 rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           value={category}
@@ -191,7 +191,7 @@ export default function FindingsPanel({
           <div
             key={f.id}
             className={cn(
-              "finding relative flex gap-3 overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.025] p-4 pl-5 transition-colors hover:border-white/[0.12] hover:bg-white/[0.04]",
+              "finding relative flex gap-3 overflow-hidden rounded-xl border border-fg/[0.07] bg-fg/[0.025] p-4 pl-5 transition-colors hover:border-fg/[0.12] hover:bg-fg/[0.04]",
               "before:absolute before:inset-y-0 before:left-0 before:w-[3px]", SEV_EDGE[f.severity],
             )}
           >

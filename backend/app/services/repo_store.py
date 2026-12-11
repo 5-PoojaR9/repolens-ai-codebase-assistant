@@ -36,7 +36,7 @@ EXT_LANGUAGE = {
     ".sql": "sql", ".md": "markdown", ".rst": "text", ".txt": "text",
     ".json": "json", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml", ".ini": "ini",
     ".cfg": "ini", ".html": "html", ".css": "css", ".scss": "css", ".sh": "shell",
-    ".ps1": "powershell", ".vue": "vue", ".svelte": "svelte", ".xml": "xml",
+    ".ps1": "powershell", ".vue": "vue", ".svelte": "svelte", ".xml": "xml", ".properties": "ini",
     ".gradle": "groovy", ".dart": "dart", ".r": "r", ".lua": "lua",
 }
 SPECIAL_FILES = {"Dockerfile": "docker", "Makefile": "make", "Procfile": "text"}

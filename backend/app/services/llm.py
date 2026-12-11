@@ -174,6 +174,10 @@ class Embedder(ABC):
 
 FINAL_NUDGE = ("Tool budget reached; no more tools are available. Write your final answer now "
                "using the information gathered so far, and say briefly what you could not check.")
+READ_CODE_NUDGE = ("Before answering: you have only seen search snippets and have not opened any "
+                   "file. Use read_file on the code that actually decides the answer (e.g. the "
+                   "validation, security rule or handler), then write your answer from what it "
+                   "says. If a snippet already showed everything, read that part to confirm.")
 STEPS_LEFT_NUDGE = ("(Note: only 2 tool calls remain. Use them on what matters most, then write "
                     "your final answer.)")
 

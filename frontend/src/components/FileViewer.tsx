@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import hljs from "highlight.js/lib/common";
-import { FileCode2, Loader2, Search } from "lucide-react";
+import { ArrowLeft, FileCode2, Loader2, Search } from "lucide-react";
 import { langColor } from "./brand";
 import { useFile } from "../queries";
 import { cn } from "../lib/utils";
@@ -31,11 +31,13 @@ export default function FileViewer({
   files,
   target,
   onOpen,
+  onBack,
 }: {
   repoId: string;
   files: string[];
   target: FileTarget | null;
   onOpen: (t: FileTarget) => void;
+  onBack: () => void; // back to the file explorer
 }) {
   const file = useFile(repoId, target?.path);
   const content = file.data?.content ?? null;
@@ -63,6 +65,17 @@ export default function FileViewer({
     el?.scrollIntoView({ block: "center" });
   }, [lines, target?.start]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Esc goes back to the explorer (unless the user is typing somewhere).
+  useEffect(() => {
+    if (!target) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.key === "Escape" && !["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && !document.querySelector("[role=dialog]")) onBack();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [target, onBack]);
+
   const missingSet = useMemo(() => (target?.missing ? new Set(target.missing) : null), [target]);
 
   const shown = filter
@@ -71,11 +84,11 @@ export default function FileViewer({
 
   if (!target) {
     return (
-      <div className="file-panel flex min-h-0 min-w-0 flex-col bg-code/80">
-        <div className="space-y-2.5 border-b border-white/[0.06] px-4 pb-3 pt-4">
+      <div className="file-panel flex min-h-0 min-w-0 flex-col">
+        <div className="space-y-2.5 border-b border-fg/[0.06] px-4 pb-3 pt-4">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">Explorer</span>
-            <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">{files.length} files</span>
+            <span className="rounded-full bg-fg/[0.06] px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">{files.length} files</span>
           </div>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -89,7 +102,7 @@ export default function FileViewer({
               <li
                 key={f}
                 title={f}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground transition-colors hover:bg-fg/[0.05] hover:text-foreground"
                 onClick={() => onOpen({ path: f })}
               >
                 <FileCode2 className="h-3.5 w-3.5 shrink-0" style={{ color: langColor(EXT_LANG[f.split(".").pop()?.toLowerCase() ?? ""] ?? null) }} />
@@ -106,15 +119,17 @@ export default function FileViewer({
   }
 
   return (
-    <div className="file-panel flex min-h-0 min-w-0 flex-col bg-code/80">
-      <div className="file-header flex items-center gap-3 border-b border-white/[0.06] bg-black/20 px-4 py-2.5">
-        <span className="flex gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]/80" />
-          <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]/80" />
-          <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]/80" />
-        </span>
-        <span className="file-path flex min-w-0 items-center gap-1.5 rounded-md border border-white/[0.06] bg-white/[0.04] px-2.5 py-1 font-mono text-xs [overflow-wrap:anywhere]">
-          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-neon-300" />
+    <div className="file-panel flex min-h-0 min-w-0 flex-col">
+      <div className="file-header flex items-center gap-3 border-b border-fg/[0.06] px-4 py-2.5">
+        <button
+          className="back-to-files inline-flex shrink-0 items-center gap-1 rounded-md border border-fg/[0.08] bg-fg/[0.04] px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-fg/[0.08] hover:text-foreground"
+          onClick={onBack}
+          title="Back to all files (Esc)"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />Explorer
+        </button>
+        <span className="file-path flex min-w-0 items-center gap-1.5 rounded-md border border-fg/[0.06] bg-fg/[0.04] px-2.5 py-1 font-mono text-xs [overflow-wrap:anywhere]">
+          <FileCode2 className="h-3.5 w-3.5 shrink-0 text-brand-600" />
           <span className="truncate">
             {target.path}
             <span className="text-muted-foreground">

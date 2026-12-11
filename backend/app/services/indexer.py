@@ -101,7 +101,9 @@ class IndexManager:
         )
 
         progress(20, "Loading embedding model (first run downloads it)")
-        batch = 64
+        provider.embed(["warm-up"], task="document")  # load it now, so the next message is accurate
+        progress(21, f"Embedding chunks (0/{len(chunks)})")
+        batch = 32  # small batches: the counter keeps moving even when the CPU is busy
         for i in range(0, len(chunks), batch):
             part = chunks[i : i + batch]
             vectors = provider.embed([c.embedding_text() for c in part], task="document")

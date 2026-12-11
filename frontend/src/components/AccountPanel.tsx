@@ -1,12 +1,14 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { api, User } from "../api";
-import { keys } from "../queries";
+import { keys, useHealth } from "../queries";
+import { checkEmail, checkName, checkNewPassword, checkRequiredPassword, useValidation } from "../lib/validation";
 import { UserAvatar } from "./brand";
-import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { PasswordInput } from "./ui/password-input";
 import { Label } from "./ui/label";
 
 /** Account settings: update name/email/password, or delete the account. */
@@ -28,7 +30,6 @@ export default function AccountPanel({
   const [currentPassword, setCurrentPassword] = useState("");
   const [deletePassword, setDeletePassword] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [saved, setSaved] = useState<string | null>(null);
 
   const save = useMutation({
     mutationFn: () =>
@@ -38,32 +39,51 @@ export default function AccountPanel({
         email: email !== user.email ? email : undefined,
         new_password: newPassword || undefined,
       }),
+    onError: (e) => toast.error("Could not save your account", { description: (e as Error).message }),
     onSuccess: (updated) => {
       qc.setQueryData(keys.me, updated);
-      setSaved(newPassword ? "Saved. Your password was changed and other devices were logged out." : "Saved.");
+      toast.success("Account saved", newPassword ? { description: "Your password was changed and other devices were signed out." } : undefined);
       setCurrentPassword("");
       setNewPassword("");
     },
   });
-  const remove = useMutation({ mutationFn: () => api.deleteAccount(deletePassword), onSuccess: onDeleted });
+  const remove = useMutation({
+    mutationFn: () => api.deleteAccount(deletePassword),
+    onSuccess: () => {
+      toast.success("Your account was deleted");
+      onDeleted();
+    },
+    onError: (e) => toast.error("Could not delete the account", { description: (e as Error).message }),
+  });
+
+  const allowedDomains = useHealth().data?.email_domains ?? [];
+  const v = useValidation({
+    name: checkName(name),
+    // a changed email must pass the sign-up rules; the current one is left alone
+    email: email.trim().toLowerCase() === user.email ? null : checkEmail(email, { allowedDomains }),
+    newPassword: newPassword ? checkNewPassword(newPassword) : null, // optional
+    currentPassword: checkRequiredPassword(currentPassword, "your current password to save"),
+  });
+  const vDelete = useValidation({ deletePassword: checkRequiredPassword(deletePassword, "your password to confirm") });
 
   // Fresh form every time the dialog opens.
   useEffect(() => {
     if (!open) return;
+    v.reset();
+    vDelete.reset();
     setName(user.name);
     setEmail(user.email);
     setNewPassword("");
     setCurrentPassword("");
     setDeletePassword("");
     setConfirmDelete(false);
-    setSaved(null);
     save.reset();
     remove.reset();
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function onSave(e: FormEvent) {
     e.preventDefault();
-    setSaved(null);
+    if (!v.validateAll()) return; // problems show in a pop-up; the wrong fields turn red
     save.mutate();
   }
 
@@ -78,31 +98,33 @@ export default function AccountPanel({
           </div>
         </DialogHeader>
 
-        <form className="account-form flex flex-col gap-3.5" onSubmit={onSave}>
+        <form className="account-form flex flex-col gap-3.5" onSubmit={onSave} noValidate>
           <div className="grid gap-1.5">
             <Label htmlFor="acc-name">Name</Label>
-            <Input id="acc-name" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input id="acc-name" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => v.touch("name")}
+              aria-invalid={!!v.error("name")} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="acc-email">Email</Label>
-            <Input id="acc-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <Input id="acc-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={() => v.touch("email")}
+              aria-invalid={!!v.error("email")} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="acc-new-password">
               New password <span className="font-normal text-muted-foreground">(leave empty to keep it)</span>
             </Label>
-            <Input id="acc-new-password" type="password" value={newPassword} minLength={8}
-              onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" />
+            <PasswordInput id="acc-new-password" value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)} onBlur={() => v.touch("newPassword")} autoComplete="new-password"
+              aria-invalid={!!v.error("newPassword")} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="acc-current-password">
               Current password <span className="font-normal text-muted-foreground">(needed to save)</span>
             </Label>
-            <Input id="acc-current-password" type="password" value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)} autoComplete="current-password" required />
+            <PasswordInput id="acc-current-password" value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)} onBlur={() => v.touch("currentPassword")} autoComplete="current-password"
+              aria-invalid={!!v.error("currentPassword")} />
           </div>
-          {saved && <Alert variant="success">{saved}</Alert>}
-          {save.error && <Alert variant="destructive">{(save.error as Error).message}</Alert>}
           <Button className="primary" disabled={save.isPending}>{save.isPending ? "Saving…" : "Save changes"}</Button>
         </form>
 
@@ -119,13 +141,15 @@ export default function AccountPanel({
               </Button>
             </>
           ) : (
-            <form className="account-form flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); remove.mutate(); }}>
+            <form className="account-form flex flex-col gap-3" noValidate
+              onSubmit={(e) => { e.preventDefault(); if (vDelete.validateAll()) remove.mutate(); }}>
               <div className="grid gap-1.5">
                 <Label htmlFor="acc-delete-password">Enter your password to confirm</Label>
-                <Input id="acc-delete-password" type="password" value={deletePassword}
-                  onChange={(e) => setDeletePassword(e.target.value)} autoComplete="current-password" required />
+                <PasswordInput id="acc-delete-password" value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)} onBlur={() => vDelete.touch("deletePassword")}
+                  autoComplete="current-password"
+                  aria-invalid={!!vDelete.error("deletePassword")} />
               </div>
-              {remove.error && <Alert variant="destructive">{(remove.error as Error).message}</Alert>}
               <div className="flex gap-2">
                 <Button variant="destructive" className="danger" disabled={remove.isPending}>
                   {remove.isPending ? "Deleting…" : "Delete permanently"}

@@ -79,10 +79,11 @@ contain 98% of the expected facts, and every citation points at a real file and 
   your user account can read.
 * **SQL checked against the real schema.** The **Schema** tab finds the repo's tables from
   `CREATE TABLE` statements (in `.sql` files or embedded in any source file), SQLAlchemy
-  models and `Table()` objects, Alembic migrations and Django models. When none of those
-  exist, it infers tables from the SQL queries in the code, and those are clearly labelled.
-  It also detects the dialect (SQLite, PostgreSQL, MySQL or SQL Server) from drivers and
-  connection strings. Every query, whether typed in the Schema tab or written by the agent
+  models and `Table()` objects, Alembic migrations, Django models and **JPA `@Entity` classes**
+  (Java/Kotlin, with Spring Boot's naming: `ServiceRecord` -> `service_record`,
+  `@JoinColumn` foreign keys, `@OneToMany` lists skipped). When none of those exist, it infers tables from the SQL queries in the code, and those are clearly labelled.
+  It also detects the dialect (SQLite, PostgreSQL, MySQL or SQL Server) from drivers,
+  connection strings and Spring settings (`jdbc:mysql://...`, `mysql-connector`). Every query, whether typed in the Schema tab or written by the agent
   in SQL mode, is checked in three steps:
   1. syntax in that dialect, rejecting things the lenient parser accepts, such as `SELEC * FRM t`
   2. every table and column must exist, with *did you mean* suggestions, ambiguity checks,
@@ -90,10 +91,23 @@ contain 98% of the expected facts, and every citation points at a real file and 
   3. a dry run against an **empty in-memory SQLite copy** of the schema; no repo code or
      real database is touched
 
+  **Connect your real database** (MySQL/MariaDB, PostgreSQL or a SQLite file) from the Schema
+  tab: the form is prefilled from the project's own settings (e.g. `spring.datasource.url`).
+  RepoLens then reads the live tables and runs your queries, showing the rows. It only reads:
+  one statement at a time, only SELECT / SHOW / DESCRIBE / EXPLAIN pass the check, and the
+  query still runs inside a READ ONLY transaction that is rolled back, so a write that got
+  past the check fails anyway. Max 200 rows, 15 s time limit. The password is stored
+  encrypted (`data/db_secret.key`) and never sent back to the browser. SQL cards in chat get a
+  *Run on my database* button too.
+
   In SQL mode the agent calls `get_schema`, writes the query, calls `validate_sql` and fixes
   it. If the agent skips validation, the backend validates the final query itself and adds a
   warning to the answer when it fails. The agent also says when a request is impossible with
   the schema (for example, there is no `email` column) instead of inventing columns.
+* **Chat history.** Every conversation is saved on the server (`data/app.db`) per user and
+  repository. **+ New chat** starts a fresh one in the same repository; **History** lists the
+  saved chats to reopen or delete. Chats kept in the browser by older versions are moved
+  over automatically.
 * **Streaming answers.** Tokens stream from the model over SSE and appear word by word.
   Text the model writes before deciding to call a tool is discarded, and so is text from a
   step that is retried. The frontend batches tokens and repaints about 20 times per second.
@@ -230,6 +244,10 @@ Find-bugs answers are graded from the chat text only, so nothing is saved to Fin
 | DELETE | `/api/repos/{id}/findings/{fid}` · `/findings` | Dismiss one finding · clear all |
 | GET | `/api/repos/{id}/schema` | Discovered tables, columns, keys and dialect (`?force=true` re-scans) |
 | POST | `/api/repos/{id}/sql/validate` | `{sql}`: validate SQL against the schema, including the dry run |
+| GET / PUT / DELETE | `/api/repos/{id}/database` | Connected database (no password) · connect (tested first) · disconnect |
+| POST | `/api/repos/{id}/sql/run` | `{sql}`: run one read-only query on the connected database (max 200 rows) |
+| GET | `/api/repos/{id}/chats` | Saved chats of this repository, newest first |
+| GET / PUT / DELETE | `/api/repos/{id}/chats/{chat_id}` | Open · save (`{turns}`) · delete one chat |
 | POST | `/api/repos/{id}/tests/execution` | `{enabled}`: opt in or out of running this repo's code; enabling sets up its virtualenv |
 | POST | `/api/repos/{id}/tests/run` | `{test_path, test_code, target?}`: run a test file in the sandbox with coverage |
 | POST | `/api/repos/{id}/sync` | Pull the latest GitHub commit and re-index only the changed files |
@@ -246,4 +264,5 @@ Find-bugs answers are graded from the chat text only, so nothing is saved to Fin
 - [x] Multiple LLM providers (Groq, Gemini, Cerebras, OpenRouter, OpenAI, Ollama) and local embeddings
 - [x] Evaluation: labelled code-search set with cross-validation, LLM-judged answer evaluation
 - [x] Learned search ranker (scikit-learn), HuggingFace reranker option, LangGraph agent
-- [ ] Later: git diff / PR review, JPA `@Entity` schema discovery for Java SQL mode, desktop app
+- [x] JPA `@Entity` schema discovery, live database connection with read-only queries, chat history
+- [ ] Later: git diff / PR review, desktop app

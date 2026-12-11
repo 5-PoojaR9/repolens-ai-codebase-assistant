@@ -20,7 +20,8 @@ import time
 import uuid
 from pathlib import Path
 
-SESSION_SECONDS = 14 * 24 * 3600
+SESSION_SECONDS = 14 * 24 * 3600        # "Keep me signed in": 14 days
+SHORT_SESSION_SECONDS = 12 * 3600       # otherwise: until the browser closes, at most 12 hours
 RESET_SECONDS = 30 * 60          # a password-reset link works for 30 minutes
 RESET_LIMIT = 3                  # at most 3 reset links per account ...
 RESET_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes (stops someone flooding an inbox)
@@ -59,6 +60,63 @@ def _clean_email(email: str) -> str:
     email = (email or "").strip().lower()
     if not EMAIL_RE.match(email) or len(email) > 200:
         raise AuthError("Please enter a valid email address.")
+    return email
+
+
+# Typos of the big email providers ("gmoul.com", "hotmial.com", "gmail.con"). The address format
+# alone cannot catch them, and an account on a mistyped address can never receive its
+# password-reset email. Mirrored in the frontend (src/lib/emailTypos.ts) to suggest a fix.
+EMAIL_PROVIDERS = (
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "yahoo.co.uk", "ymail.com",
+    "outlook.com", "hotmail.com", "live.com", "msn.com", "icloud.com", "me.com", "aol.com",
+    "protonmail.com", "proton.me", "zoho.com", "yandex.com", "gmx.com", "rediffmail.com",
+)
+TLD_TYPOS = {"con": "com", "cmo": "com", "cm": "com", "co": "com", "om": "com", "comm": "com",
+             "coom": "com", "c0m": "com", "vom": "com", "xom": "com", "ocm": "com", "cpm": "com"}
+
+
+def _edit_distance(a: str, b: str) -> int:
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def email_typo_suggestion(email: str) -> str | None:
+    """'pooja@gmoul.com' -> 'pooja@gmail.com'; None when the domain looks intended."""
+    local, _, domain = (email or "").strip().lower().rpartition("@")
+    if not local or domain in EMAIL_PROVIDERS:
+        return None
+    name, _, rest = domain.partition(".")
+    fixed_rest = TLD_TYPOS.get(rest, rest)
+    best: tuple[int, str] | None = None
+    for known in EMAIL_PROVIDERS:
+        kname, _, krest = known.partition(".")
+        if fixed_rest != krest:
+            continue  # e.g. yahoo.de is a real provider domain, not a typo of yahoo.com
+        d = _edit_distance(name, kname)
+        if d == 0 and rest != krest:   # gmail.con
+            return f"{local}@{known}"
+        if 0 < d <= (1 if len(kname) <= 4 else 2) and (best is None or d < best[0]):
+            best = (d, known)          # gmoul.com, hotmial.com
+    return f"{local}@{best[1]}" if best else None
+
+
+def _check_new_email(email: str) -> str:
+    """For a NEW address (sign up, change of email): valid format, no provider typo, and a
+    provider from settings.allowed_email_domains (empty list = any domain)."""
+    from app.config import settings
+
+    email = _clean_email(email)
+    fix = email_typo_suggestion(email)
+    if fix:
+        raise AuthError(f"Did you mean {fix}? '{email.split('@')[1]}' looks like a typo.")
+    allowed = [d.strip().lower() for d in settings.allowed_email_domains if d.strip()]
+    if allowed and email.split("@")[1] not in allowed:
+        raise AuthError("Please use an email from a supported provider: " + ", ".join(allowed) + ".")
     return email
 
 
@@ -113,7 +171,7 @@ class UserStore:
             return self._db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
     def register(self, name: str, email: str, password: str) -> dict:
-        name, email = _clean_name(name), _clean_email(email)
+        name, email = _clean_name(name), _check_new_email(email)
         _check_password(password)
         user_id = uuid.uuid4().hex[:16]
         with self._lock, self._db:
@@ -138,12 +196,12 @@ class UserStore:
         return self._public(row)
 
     # ---------------------------------------------------------------- sessions
-    def create_session(self, user_id: str) -> str:
+    def create_session(self, user_id: str, seconds: int = SESSION_SECONDS) -> str:
         token = secrets.token_urlsafe(32)
         with self._lock, self._db:
             self._db.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
             self._db.execute("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-                             (_token_hash(token), user_id, time.time() + SESSION_SECONDS))
+                             (_token_hash(token), user_id, time.time() + seconds))
         return token
 
     def user_for_token(self, token: str | None) -> dict | None:
@@ -229,7 +287,7 @@ class UserStore:
         if name is not None and _clean_name(name) != row["name"]:
             fields["name"] = _clean_name(name)
         if email is not None and _clean_email(email) != row["email"]:
-            fields["email"] = _clean_email(email)
+            fields["email"] = _check_new_email(email)
         if new_password:
             _check_password(new_password)
             fields["password_hash"] = hash_password(new_password)

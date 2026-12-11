@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import tempfile
 import threading
 from pathlib import Path
@@ -17,7 +18,9 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.services.agent import run_chat
 from app.services.analysis import AnalysisManager
-from app.services.auth import SESSION_SECONDS, AuthError, UserStore
+from app.services.auth import SESSION_SECONDS, SHORT_SESSION_SECONDS, AuthError, UserStore
+from app.services.chats import ChatError, ChatStore
+from app.services.livedb import DbConfig, DbError, LiveDbManager, suggest_config
 from app.services.mailer import send_password_reset
 from app.services.sqlschema import SchemaManager, validate_sql
 from app.services.sync import sync_repo
@@ -39,8 +42,10 @@ app.add_middleware(
 indexes = IndexManager(store)
 analysis = AnalysisManager(store)
 runner = TestRunner(store)
-schemas = SchemaManager(store)
+live_db = LiveDbManager(store, settings.data_dir)
+schemas = SchemaManager(store, live_db)
 users = UserStore(settings.data_dir / "app.db")
+chats = ChatStore(settings.data_dir / "app.db")
 
 
 # ------------------------------------------------------------------ schemas
@@ -92,6 +97,7 @@ def _meta_or_404(repo_id: str, user: dict) -> dict:
 
 def _delete_repo_data(repo_id: str) -> None:
     indexes.delete(repo_id)
+    chats.delete_repo(repo_id)
     store.delete(repo_id)
 
 
@@ -152,7 +158,8 @@ for _meta in store.list():
 # ------------------------------------------------------------------ routes
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "llm_configured": chat_configured(), **active_models()}
+    return {"status": "ok", "llm_configured": chat_configured(), **active_models(),
+            "email_domains": settings.allowed_email_domains}  # for the sign-up form's hint
 
 
 # ---------------------------------------------------------------- accounts (CRUD)
@@ -165,6 +172,7 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(max_length=200)
     password: str = Field(max_length=200)
+    remember: bool = False  # "Keep me signed in"
 
 
 class UpdateAccountRequest(BaseModel):
@@ -182,10 +190,17 @@ def _auth_error(e: AuthError) -> HTTPException:
     return HTTPException(e.status, str(e))
 
 
-def _start_session(response: Response, user: dict) -> dict:
-    token = users.create_session(user["id"])
-    response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
-                        samesite="lax", path="/")
+def _start_session(response: Response, user: dict, remember: bool = False) -> dict:
+    """Log in. With "Keep me signed in" the cookie lasts 14 days; without it, it is a browser-
+    session cookie (gone when the browser closes, so the next visit shows the login page) and
+    the server also ends the session after 12 hours."""
+    if remember:
+        token = users.create_session(user["id"], SESSION_SECONDS)
+        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
+                            samesite="lax", path="/")
+    else:
+        token = users.create_session(user["id"], SHORT_SESSION_SECONDS)
+        response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", path="/")
     return user
 
 
@@ -211,7 +226,7 @@ def login(req: LoginRequest, response: Response):
         user = users.authenticate(req.email, req.password)
     except AuthError as e:
         raise _auth_error(e) from e
-    return _start_session(response, user)
+    return _start_session(response, user, remember=req.remember)
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -289,6 +304,7 @@ def delete_account(req: DeleteAccountRequest, response: Response, user: dict = D
     for meta in store.list():
         if meta.get("owner_id") == user["id"]:
             _delete_repo_data(meta["id"])
+    chats.delete_user(user["id"])
     response.delete_cookie(SESSION_COOKIE, path="/")
 
 
@@ -391,6 +407,102 @@ def validate_sql_endpoint(repo_id: str, req: SqlRequest, user: dict = Depends(cu
     return validate_sql(req.sql, schemas.get(repo_id))
 
 
+# ---------------------------------------------------------------- live database
+class DatabaseRequest(BaseModel):
+    dialect: Literal["mysql", "postgres", "sqlite"]
+    host: str = Field(default="localhost", max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    database: str = Field(min_length=1, max_length=500)
+    username: str = Field(default="", max_length=200)
+    password: str | None = Field(default=None, max_length=500)  # None = keep the saved one
+
+
+@app.get("/api/repos/{repo_id}/database")
+def get_database(repo_id: str, user: dict = Depends(current_user)):
+    """The connected database (never the password), or connection details found in the code."""
+    _meta_or_404(repo_id, user)
+    cfg = live_db.config(repo_id)
+    return {"connected": cfg is not None, "config": cfg.public() if cfg else None,
+            "suggestion": None if cfg else suggest_config(store, repo_id)}
+
+
+@app.put("/api/repos/{repo_id}/database")
+def connect_database(repo_id: str, req: DatabaseRequest, user: dict = Depends(current_user)):
+    """Test the connection, save it (password encrypted) and read the live schema."""
+    _meta_or_404(repo_id, user)
+    password = req.password
+    if password is None:  # editing other fields: keep the stored password
+        old = live_db.config(repo_id)
+        password = old.password if old else ""
+    cfg = DbConfig(req.dialect, req.host.strip() or "localhost", req.port, req.database.strip(),
+                   req.username.strip(), password)
+    try:
+        live_db.save(repo_id, cfg)
+    except DbError as e:
+        raise HTTPException(400, str(e)) from e
+    return schemas.get(repo_id)
+
+
+@app.delete("/api/repos/{repo_id}/database", status_code=204)
+def disconnect_database(repo_id: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    live_db.delete(repo_id)
+
+
+@app.post("/api/repos/{repo_id}/sql/run")
+def run_sql(repo_id: str, req: SqlRequest, user: dict = Depends(current_user)):
+    """Run ONE read-only query on the connected database (max 200 rows, rolled back)."""
+    _meta_or_404(repo_id, user)
+    try:
+        return live_db.run(repo_id, req.sql)
+    except DbError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+# ---------------------------------------------------------------- chat history
+class ChatSaveRequest(BaseModel):
+    turns: list[dict] = Field(max_length=1000)
+
+
+def _chat_error(e: ChatError) -> HTTPException:
+    return HTTPException(e.status, str(e))
+
+
+@app.get("/api/repos/{repo_id}/chats")
+def list_chats(repo_id: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    return chats.list(user["id"], repo_id)
+
+
+@app.get("/api/repos/{repo_id}/chats/{chat_id}")
+def get_chat(repo_id: str, chat_id: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    try:
+        return chats.get(user["id"], repo_id, chat_id)
+    except ChatError as e:
+        raise _chat_error(e) from e
+
+
+@app.put("/api/repos/{repo_id}/chats/{chat_id}")
+def save_chat(repo_id: str, chat_id: str, req: ChatSaveRequest, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    try:
+        saved = chats.save(user["id"], repo_id, chat_id, req.turns)
+    except ChatError as e:
+        raise _chat_error(e) from e
+    saved.pop("turns")  # the browser already has them
+    return saved
+
+
+@app.delete("/api/repos/{repo_id}/chats/{chat_id}", status_code=204)
+def delete_chat(repo_id: str, chat_id: str, user: dict = Depends(current_user)):
+    _meta_or_404(repo_id, user)
+    try:
+        chats.delete(user["id"], repo_id, chat_id)
+    except ChatError as e:
+        raise _chat_error(e) from e
+
+
 class TestExecutionRequest(BaseModel):
     enabled: bool
 
@@ -477,8 +589,7 @@ def retry_repo(repo_id: str, user: dict = Depends(current_user)):
 @app.delete("/api/repos/{repo_id}", status_code=204)
 def delete_repo(repo_id: str, user: dict = Depends(current_user)):
     _meta_or_404(repo_id, user)
-    indexes.delete(repo_id)
-    store.delete(repo_id)
+    _delete_repo_data(repo_id)
 
 
 @app.get("/api/repos/{repo_id}/tree")
@@ -504,14 +615,47 @@ def chat(repo_id: str, req: ChatRequest, user: dict = Depends(current_user)):
     provider = _provider()
     history = [Message(m.role, m.content) for m in req.messages]
 
-    def events():
+    # The agent runs in its own thread and hands events over a queue. If the browser goes away
+    # (tab closed, Stop, New chat), this response generator is abandoned and later finalized by
+    # the garbage collector on an arbitrary thread, possibly one in the middle of an import.
+    # Closing the agent's LangGraph stream there would wait for its worker threads, which may be
+    # waiting for that import: a deadlock that froze indexing for everyone. So the response side
+    # only ever sets a flag; the agent thread notices it and shuts its own stream down.
+    events_q: queue.Queue = queue.Queue()
+    cancelled = threading.Event()
+    DONE = object()
+
+    def work():
+        stream = None
         try:
-            for ev in run_chat(meta, history, req.mode, store, indexes, provider, analysis, runner, schemas):
-                yield f"data: {json.dumps(ev)}\n\n"
+            stream = run_chat(meta, history, req.mode, store, indexes, provider, analysis, runner, schemas)
+            for ev in stream:
+                if cancelled.is_set():
+                    log.info("Chat cancelled by the client")
+                    break
+                events_q.put(ev)
         except Exception as e:
             log.exception("Chat failed")
-            yield f"data: {json.dumps({'type': 'error', 'message': describe_error(e)})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            events_q.put({"type": "error", "message": describe_error(e)})
+        finally:
+            try:
+                close = getattr(stream, "close", None)
+                if close:
+                    close()  # in this thread: stops the agent's own worker threads
+            except Exception:
+                log.exception("Closing the chat stream failed")
+            finally:
+                events_q.put(DONE)  # always: the response must never wait forever
+
+    threading.Thread(target=work, daemon=True, name=f"chat-{repo_id}").start()
+
+    def events():
+        try:
+            while (ev := events_q.get()) is not DONE:
+                yield f"data: {json.dumps(ev)}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        finally:
+            cancelled.set()  # never blocks, wherever this runs
 
     return StreamingResponse(
         events(), media_type="text/event-stream",

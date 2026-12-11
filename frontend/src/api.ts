@@ -136,7 +136,7 @@ export interface SchemaColumn {
 
 export interface SchemaTable {
   name: string;
-  origin: "sql" | "sqlalchemy" | "alembic" | "django" | "inferred";
+  origin: "sql" | "sqlalchemy" | "alembic" | "django" | "jpa" | "database" | "inferred";
   path: string;
   line: number;
   columns: SchemaColumn[];
@@ -147,6 +147,40 @@ export interface Schema {
   dialect_reason: string;
   duration_s: number;
   tables: SchemaTable[];
+  database?: { connected: boolean; name?: string; read_at?: string; tables?: number; error?: string };
+}
+
+export type DbDialect = "mysql" | "postgres" | "sqlite";
+
+export interface DbConfig {
+  dialect: DbDialect;
+  host: string;
+  port: number | null;
+  database: string;
+  username: string;
+}
+
+export interface DatabaseInfo {
+  connected: boolean;
+  config: (DbConfig & { has_password: boolean }) | null;
+  suggestion: (DbConfig & { source: string }) | null;
+}
+
+export interface QueryResult {
+  sql: string;
+  columns: string[];
+  rows: unknown[][];
+  row_count: number;
+  truncated: boolean;
+  duration_ms: number;
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  turn_count: number;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface SqlCheck {
@@ -168,6 +202,7 @@ export interface Health {
   provider: string;
   model: string;
   embeddings: string;
+  email_domains?: string[]; // providers allowed at sign-up ([] = any)
 }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -184,8 +219,8 @@ export const api = {
   },
   register: (name: string, email: string, password: string) =>
     fetch("/api/auth/register", json("POST", { name, email, password })).then(check<User>),
-  login: (email: string, password: string) =>
-    fetch("/api/auth/login", json("POST", { email, password })).then(check<User>),
+  login: (email: string, password: string, remember = false) =>
+    fetch("/api/auth/login", json("POST", { email, password, remember })).then(check<User>),
   logout: () => fetch("/api/auth/logout", { method: "POST" }).then(check<void>),
   forgotPassword: (email: string) =>
     fetch("/api/auth/forgot-password", json("POST", { email })).then(check<{ message: string }>),
@@ -240,6 +275,20 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sql }),
     }).then(check<SqlCheck>),
+  getDatabase: (id: string) => fetch(`/api/repos/${id}/database`).then(check<DatabaseInfo>),
+  connectDatabase: (id: string, cfg: DbConfig & { password?: string | null }) =>
+    fetch(`/api/repos/${id}/database`, json("PUT", cfg)).then(check<Schema>),
+  disconnectDatabase: (id: string) =>
+    fetch(`/api/repos/${id}/database`, { method: "DELETE" }).then(check<void>),
+  runSql: (id: string, sql: string) =>
+    fetch(`/api/repos/${id}/sql/run`, json("POST", { sql })).then(check<QueryResult>),
+  listChats: (id: string) => fetch(`/api/repos/${id}/chats`).then(check<ChatSummary[]>),
+  getChat: (id: string, chatId: string) =>
+    fetch(`/api/repos/${id}/chats/${chatId}`).then(check<ChatSummary & { turns: unknown[] }>),
+  saveChat: (id: string, chatId: string, turns: unknown[]) =>
+    fetch(`/api/repos/${id}/chats/${chatId}`, json("PUT", { turns })).then(check<ChatSummary>),
+  deleteChat: (id: string, chatId: string) =>
+    fetch(`/api/repos/${id}/chats/${chatId}`, { method: "DELETE" }).then(check<void>),
   tree: (id: string) => fetch(`/api/repos/${id}/tree`).then(check<string[]>),
   file: (id: string, path: string) =>
     fetch(`/api/repos/${id}/file?path=${encodeURIComponent(path)}`).then(

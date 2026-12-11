@@ -23,11 +23,16 @@ export default {
         popover: { DEFAULT: "hsl(var(--popover))", foreground: "hsl(var(--popover-foreground))" },
         card: { DEFAULT: "hsl(var(--card))", foreground: "hsl(var(--card-foreground))" },
         code: "hsl(var(--code))",
-        // Login page neon greens: 500/600/700 are the brand colours, lighter ones are tints of #187E5F.
-        neon: {
-          100: "#d3f5e8", 200: "#a6e9cf", 300: "#62d0a7", 400: "#2fa87e",
-          500: "#187E5F", 600: "#0B5844", 700: "#00381F", 900: "#001a0e",
-        },
+        // Theme-aware overlays: `fg` is the text colour (faint tints and hairlines: bg-fg/[0.04],
+        // border-fg/10), `page` the page background (frosted panels: bg-page/70).
+        fg: "hsl(var(--foreground))",
+        page: "hsl(var(--background))",
+        // Brand accent scale. Each theme (src/index.css, [data-theme]) sets these as RGB channels,
+        // so one class like `text-brand-300` follows whichever theme the user picked.
+        brand: Object.fromEntries(
+          [100, 200, 300, 400, 500, 600, 700, 900].map((n) => [n, `rgb(var(--brand-${n}) / <alpha-value>)`]),
+        ),
+
       },
       borderRadius: {
         lg: "var(--radius)",
@@ -36,6 +41,7 @@ export default {
       },
       fontFamily: {
         sans: ["Inter", "Segoe UI", "system-ui", "sans-serif"],
+        display: ["Plus Jakarta Sans", "Inter", "system-ui", "sans-serif"], // headings
         mono: ["JetBrains Mono", "Consolas", "Courier New", "monospace"],
       },
     },

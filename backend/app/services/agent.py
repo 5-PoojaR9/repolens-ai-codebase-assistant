@@ -14,6 +14,9 @@ from app.services.analysis import AnalysisManager, scan_secrets, secrets_for_age
 from app.services.indexer import IndexManager
 from app.services.llm import LLMProvider, Message, ToolSpec
 from app.services.repo_store import RepoError, RepoStore
+from app.services.routes import (
+    ACCESS_QUESTION, access_overview, find_routes, role_note, routes_for_agent,
+)
 from app.services.sqlschema import SchemaManager, schema_for_agent, validate_sql, validation_for_agent
 from app.services.testrunner import ExecutionDisabled, TestRunner
 from app.services.testrunner import format_for_agent as format_tests_for_agent
@@ -63,6 +66,16 @@ TOOLS = [
         "List repository files, optionally under a directory prefix.",
         {"type": "object", "properties": {
             "directory": {"type": "string", "description": "Directory prefix, '' for root"},
+        }},
+    ),
+    ToolSpec(
+        "list_routes",
+        "List the web routes / URL endpoints of the app (HTTP method, URL, file, line, handler "
+        "function), found in Spring, Flask, FastAPI, Django and Express code. Use it to see "
+        "which handlers an access rule such as '/admin/**' covers, or what pages/APIs exist.",
+        {"type": "object", "properties": {
+            "path_filter": {"type": "string",
+                            "description": "Only routes whose URL or file contains this, e.g. '/customer'"},
         }},
     ),
     ToolSpec(
@@ -124,6 +137,14 @@ The UI turns these into clickable links. Use a plain ASCII hyphen in line ranges
 Never put code blocks or multi-line code inside table cells. Always use the FULL file path exactly \
 as the tools show it, never a shortened one.
 5. If the repository does not contain the answer, say so plainly.
+6. For questions about users, roles or permissions (who can do what): find where access is \
+decided (security config, middleware, decorators, route guards), read it, then call \
+list_routes and match EVERY rule to all the routes it covers. One rule often covers routes in \
+several files (e.g. a role allowed on `/customer/**` owns the handlers of a \
+CustomerViewController too), so never judge by file names alone. Also read where accounts are \
+created (registration/sign-up code) to see which roles can exist. Describe what each role can do from the \
+handlers you read; never add capabilities you did not see in the code. Also say who does NOT \
+have an account or role if the code shows it (e.g. records managed by staff, not self-registered).
 """
 
 MODE_PROMPTS = {
@@ -201,6 +222,7 @@ class RepoTools:
         self.schemas = schemas
         self.events: list[dict] = []  # structured results for the UI (e.g. test runs)
         self.read_ranges: dict[str, list[tuple[int, int]]] = {}  # what was really read
+        self._routes = None  # list_routes result, computed on first use
 
     def reviewed_summary(self) -> str:
         """Which files/lines were actually read, from the tool calls (not the model's claims)."""
@@ -245,6 +267,11 @@ class RepoTools:
         self.events.append({"type": "test_run", "run": result})
         return format_tests_for_agent(result)
 
+    def tool_list_routes(self, path_filter: str = "") -> str:
+        if self._routes is None:
+            self._routes = find_routes(self.store, self.repo_id)
+        return routes_for_agent(self._routes, path_filter)
+
     def tool_scan_secrets(self) -> str:
         return secrets_for_agent(scan_secrets(self.store, self.repo_id))
 
@@ -255,6 +282,7 @@ class RepoTools:
         "file": "path", "file_path": "path", "filename": "path", "k": "top_k",
         "limit": "top_k", "glob": "file_glob", "include": "file_glob", "regex": "pattern",
         "symbol": "name", "dir": "directory", "path_prefix": "directory",
+        "filter": "path_filter", "prefix": "path_filter", "url": "path_filter",
     }
 
     def execute(self, name: str, args: dict) -> str:
@@ -371,6 +399,15 @@ def run_chat(
     investigate (the tool-using agent) -> polish the answer -> mode-specific checks."""
     tools = RepoTools(meta["id"], store, indexes, provider, analysis, runner, schemas)
     system = build_system_prompt(meta, store.file_tree(meta["id"]), mode)
+    question = next((m.content for m in reversed(history) if m.role == "user"), "")
+    if mode in ("ask", "explain") and ACCESS_QUESTION.search(question or ""):
+        overview = access_overview(store, meta["id"])
+        if overview:
+            system += "\n\n" + overview
+    else:
+        note = role_note(store, meta["id"])  # one line: which login roles really exist
+        if note:
+            system += "\n\n" + note
     validated: dict[str, dict] = {}  # normalised SQL -> result, for queries the agent validated
 
     def investigate() -> Iterator[dict]:
@@ -384,7 +421,7 @@ def run_chat(
                 yield tools.events.pop(0)
 
     def polish(answer: str) -> str:
-        answer = hoist_fence_citations(strip_leaked_tool_calls(answer))
+        answer = hoist_fence_citations(strip_leaked_tool_calls(unbracket_citations(answer)))
         answer = resolve_citation_paths(linkify_citations(answer), store.file_tree(meta["id"]))
         if mode == "bugs" and answer.strip():
             # State what was really read, so a "thorough review" claim can't mislead.
@@ -605,6 +642,15 @@ def strip_leaked_tool_calls(text: str) -> str:
     return text
 
 
+_LENTICULAR = re.compile(r"\s?【\s*`?([^】`\n]+?)`?\s*】")
+
+
+def unbracket_citations(text: str) -> str:
+    """Some models (gpt-oss) wrap citations in 【...】: make them ordinary inline code
+    (` (path:12-20)`), which the UI turns into links."""
+    return _LENTICULAR.sub(lambda m: f" (`{m.group(1).strip()}`)", text)
+
+
 def hoist_fence_citations(text: str) -> str:
     """Move a citation written as the first line *inside* a code block to just before it,
     where the UI can make it clickable (and it is not mistaken for code)."""
@@ -613,10 +659,17 @@ def hoist_fence_citations(text: str) -> str:
         cite = f"`{m['path']}:{m['start']}" + (f"-{m['end']}`" if m["end"] else "`")
         before = text[max(0, m.start() - 300) : m.start()]
         if cite in before or f"{m['path']}:{m['start']}" in before[-120:]:
-            return m["fence"]  # already cited right above: just drop the duplicate line
-        return f"{cite}\n\n{m['fence']}"
+            return _MOVED + m["fence"]  # already cited right above: just drop the duplicate line
+        return f"{cite}\n\n{_MOVED}{m['fence']}"
 
-    return _FENCE_CITE.sub(move, text)
+    text = _FENCE_CITE.sub(move, text)
+    # A block that only held the citation is now empty: drop it rather than show a blank box.
+    text = _EMPTIED_FENCE.sub("", text)
+    return text.replace(_MOVED, "")
+
+
+_MOVED = "\x00"  # marks fences whose citation line was moved out
+_EMPTIED_FENCE = re.compile(_MOVED + r"[^\n]*\n(?:[ \t]*\n)*[ \t]*```[ \t]*(?:\n|$)")
 
 
 def resolve_citation_paths(text: str, files: list[str]) -> str:
