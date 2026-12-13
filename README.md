@@ -218,23 +218,27 @@ your server. Tests are still generated; Tests mode says they aren't run there.
 
 Every push runs [GitHub Actions](.github/workflows/ci.yml): the backend tests, a type-check and
 build of the frontend, and a build of the Docker image that is started and checked. On `main`,
-when all of that passes, the same commit is deployed to a **Hugging Face Space** (free: 2 CPUs,
-16 GB RAM, enough for the local embedding model).
+**only when all of that passes**, GitHub calls Render's deploy hook and **Render** builds the same
+`Dockerfile` and publishes it (continuous deployment).
 
-One-time setup of the live demo:
-1. Create a free account at https://huggingface.co, then **New Space**: name `repolens`,
-   SDK **Docker**, template **Blank**, hardware **CPU basic (free)**, public.
-2. In the Space: **Settings > Variables and secrets**, add the secrets the app needs:
-   `GROQ_API_KEY`, the `SMTP_...` lines and `BREVO_API_KEY` (optional), and
-   `APP_URL` = `https://<your-hf-username>-repolens.hf.space` (used in password-reset links).
-3. On Hugging Face: **Settings > Access Tokens > Create new token**, type **Write**.
-4. On GitHub: **Settings > Secrets and variables > Actions**: a secret `HF_TOKEN` (that token)
-   and, on the **Variables** tab, `HF_SPACE` = `<your-hf-username>/repolens`.
-5. Push (or **Actions > CI > Run workflow**). The Space builds the image and goes live at
-   `https://<your-hf-username>-repolens.hf.space`.
+The live demo runs on Render's **free** plan (512 MB RAM, 0.1 CPU, no credit card). To fit it,
+code search uses Google's free **Gemini embeddings** (`EMBED_PROVIDER=gemini`) instead of running the
+embedding model on the server: measured at about 190 MB while importing a repository and answering.
 
-Free Spaces have no permanent disk: accounts and imported repositories are reset when the Space
-restarts (after 48 hours without visitors, or a new deploy). Fine for a demo.
+One-time setup:
+1. Sign up at https://render.com with GitHub, then **New > Web Service**, pick this repository.
+   Language **Docker**, branch `main`, instance type **Free**.
+2. **Environment variables**: `GROQ_API_KEY`, `GEMINI_API_KEY`, `EMBED_PROVIDER=gemini`, the
+   `SMTP_...` lines, `BREVO_API_KEY` (optional), and `APP_URL` = the service's
+   `https://<name>.onrender.com` address (used in password-reset links).
+3. **Settings > Build & Deploy**: Auto-Deploy **Off** (GitHub decides when to deploy), and copy
+   the **Deploy Hook** URL.
+4. On GitHub: **Settings > Secrets and variables > Actions > New repository secret**:
+   `RENDER_DEPLOY_HOOK` = that URL.
+
+Free services sleep after 15 minutes without visitors (the next visit takes about a minute to
+wake up) and have no permanent disk: accounts and imported repositories reset on each restart or
+deploy. Fine for a demo; a paid instance with a disk keeps them.
 
 ## Evaluation
 
@@ -318,5 +322,5 @@ Find-bugs answers are graded from the chat text only, so nothing is saved to Fin
 - [x] Evaluation: labelled code-search set with cross-validation, LLM-judged answer evaluation
 - [x] Learned search ranker (scikit-learn), HuggingFace reranker option, LangGraph agent
 - [x] JPA `@Entity` schema discovery, live database connection with read-only queries, chat history
-- [x] Docker image, CI/CD with GitHub Actions, live demo on Hugging Face Spaces
+- [x] Docker image, CI/CD with GitHub Actions, live demo on Render
 - [ ] Later: git diff / PR review, desktop app

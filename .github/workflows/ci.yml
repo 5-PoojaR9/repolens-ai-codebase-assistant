@@ -3,7 +3,7 @@
 #   2. frontend  - type-checks and builds the React app
 #   3. docker    - builds the Docker image, starts it and checks that it answers
 #   4. deploy    - only on the main branch, only when all three passed, and only once the
-#                  HF_TOKEN secret is set: publishes the app to a Hugging Face Space (the live demo)
+#                  RENDER_DEPLOY_HOOK secret is set: tells Render to deploy this commit (the live demo)
 name: CI
 
 on:
@@ -74,29 +74,15 @@ jobs:
   deploy:
     name: Deploy live demo
     needs: [backend, frontend, docker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HF_SPACE: ${{ vars.HF_SPACE }}   # e.g. your-hf-username/repolens
+      # Render > your service > Settings > Deploy Hook (a private URL that starts a deploy)
+      RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
     steps:
       - name: Skip when the live demo isn't set up yet
-        if: env.HF_TOKEN == '' || env.HF_SPACE == ''
-        run: echo "::notice::No HF_TOKEN secret / HF_SPACE variable yet, so nothing is deployed. See README > Live demo."
-      - uses: actions/checkout@v4
-        if: env.HF_TOKEN != '' && env.HF_SPACE != ''
-        with:
-          fetch-depth: 1
-      - name: Push the code to the Hugging Face Space (it builds the Dockerfile)
-        if: env.HF_TOKEN != '' && env.HF_SPACE != ''
-        run: |
-          # A Space reads its settings from the top of its README.
-          printf -- '---\ntitle: RepoLens\nemoji: 🔎\ncolorFrom: purple\ncolorTo: indigo\nsdk: docker\napp_port: 7860\npinned: false\nshort_description: AI codebase assistant - ask questions about any repository\n---\n\n' > space-header.md
-          cat space-header.md README.md > README.space.md && mv README.space.md README.md && rm space-header.md
-          rm -rf .github   # workflows mean nothing on Hugging Face
-          git config user.name "github-actions"
-          git config user.email "github-actions@users.noreply.github.com"
-          git checkout --orphan space
-          git add -A
-          git commit -q -m "Deploy ${GITHUB_SHA::7}"
-          git push --force "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" space:main
+        if: env.RENDER_DEPLOY_HOOK == ''
+        run: echo "::notice::No RENDER_DEPLOY_HOOK secret yet, so nothing is deployed. See README > Live demo."
+      - name: Ask Render to deploy this commit (it builds the Dockerfile)
+        if: env.RENDER_DEPLOY_HOOK != ''
+        run: curl -fsS -X POST "${RENDER_DEPLOY_HOOK}&ref=${GITHUB_SHA}" > /dev/null && echo "Deploy of ${GITHUB_SHA::7} started on Render"

@@ -28,7 +28,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 
-# Run as a normal user, not root (Hugging Face Spaces also expects user id 1000).
+# Run as a normal user, not root: a security basic for containers.
 RUN useradd --create-home --uid 1000 app
 WORKDIR /app
 
