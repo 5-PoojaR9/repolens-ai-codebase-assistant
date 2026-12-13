@@ -84,7 +84,18 @@ export interface User {
   name: string;
   email: string;
   created_at: number;
+  verified: boolean;
 }
+
+/** Sign-up, or sign-in of an account whose email is not confirmed yet: type the emailed code. */
+export interface VerificationNeeded {
+  verification_required: true;
+  email: string;
+  expires_in: number; // seconds the code works
+}
+
+export const needsVerification = (r: User | VerificationNeeded): r is VerificationNeeded =>
+  "verification_required" in r;
 
 async function check<T>(res: Response): Promise<T> {
   if (res.status === 401 && !res.url.includes("/api/auth/")) onSignedOut();
@@ -203,6 +214,7 @@ export interface Health {
   model: string;
   embeddings: string;
   email_domains?: string[]; // providers allowed at sign-up ([] = any)
+  code_execution?: boolean; // false on a public demo server: tests are generated, never run
 }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -218,9 +230,17 @@ export const api = {
     return res.status === 401 ? null : check<User>(res);
   },
   register: (name: string, email: string, password: string) =>
-    fetch("/api/auth/register", json("POST", { name, email, password })).then(check<User>),
+    fetch("/api/auth/register", json("POST", { name, email, password })).then(check<VerificationNeeded>),
   login: (email: string, password: string, remember = false) =>
-    fetch("/api/auth/login", json("POST", { email, password, remember })).then(check<User>),
+    fetch("/api/auth/login", json("POST", { email, password, remember })).then(check<User | VerificationNeeded>),
+  verifyEmail: (email: string, code: string, remember = false) =>
+    fetch("/api/auth/verify-email", json("POST", { email, code, remember })).then(check<User>),
+  /** Did the last code reach the inbox? "bounced" = the address doesn't exist. */
+  deliveryStatus: (email: string) =>
+    fetch(`/api/auth/delivery-status?email=${encodeURIComponent(email)}`)
+      .then(check<{ status: "bounced" | "delivered" | "pending" | "unknown" }>),
+  resendCode: (email: string) =>
+    fetch("/api/auth/resend-code", json("POST", { email })).then(check<{ message: string; expires_in: number }>),
   logout: () => fetch("/api/auth/logout", { method: "POST" }).then(check<void>),
   forgotPassword: (email: string) =>
     fetch("/api/auth/forgot-password", json("POST", { email })).then(check<{ message: string }>),

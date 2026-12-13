@@ -6,7 +6,9 @@ import logging
 import os
 import queue
 import tempfile
+import sys
 import threading
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -18,10 +20,11 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.services.agent import run_chat
 from app.services.analysis import AnalysisManager
-from app.services.auth import SESSION_SECONDS, SHORT_SESSION_SECONDS, AuthError, UserStore
+from app.services.auth import CODE_SECONDS, SESSION_SECONDS, SHORT_SESSION_SECONDS, AuthError, UserStore
 from app.services.chats import ChatError, ChatStore
 from app.services.livedb import DbConfig, DbError, LiveDbManager, suggest_config
-from app.services.mailer import send_password_reset
+from app.services.bounces import delivery_status
+from app.services.mailer import send_password_reset, send_verification_code
 from app.services.sqlschema import SchemaManager, validate_sql
 from app.services.sync import sync_repo
 from app.services.testrunner import ExecutionDisabled, TestRunner
@@ -155,11 +158,29 @@ for _meta in store.list():
         threading.Thread(target=runner.setup, args=(_meta["id"],), daemon=True).start()
 
 
+def _delete_unverified_accounts() -> None:
+    """Every hour: delete sign-ups whose email was never verified within
+    UNVERIFIED_ACCOUNT_HOURS (fake or mistyped addresses), so they don't pile up."""
+    while True:
+        try:
+            n = users.delete_unverified(settings.unverified_account_hours * 3600)
+            if n:
+                log.info("Deleted %d sign-up(s) whose email was never verified", n)
+        except Exception:  # never let the cleanup kill the thread
+            log.exception("Cleaning up unverified sign-ups failed")
+        time.sleep(3600)
+
+
+if "pytest" not in sys.modules:  # tests call users.delete_unverified() themselves
+    threading.Thread(target=_delete_unverified_accounts, daemon=True, name="unverified-cleanup").start()
+
+
 # ------------------------------------------------------------------ routes
 @app.get("/api/health")
 def health():
     return {"status": "ok", "llm_configured": chat_configured(), **active_models(),
-            "email_domains": settings.allowed_email_domains}  # for the sign-up form's hint
+            "email_domains": settings.allowed_email_domains,  # for the sign-up form's hint
+            "code_execution": settings.code_execution_enabled}
 
 
 # ---------------------------------------------------------------- accounts (CRUD)
@@ -204,20 +225,33 @@ def _start_session(response: Response, user: dict, remember: bool = False) -> di
     return user
 
 
+def _background(fn, *args) -> None:
+    """Send an email without making the request wait for (or reveal) the mail server."""
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
+def _send_code(user: dict) -> None:
+    """Email a new verification code, unless one is still valid or too many were sent."""
+    code = users.create_code(user["id"])
+    if code:
+        _background(send_verification_code, user["email"], user["name"], code, CODE_SECONDS)
+
+
+def _verification_needed(user: dict) -> dict:
+    """The reply to sign-up / sign-in of an unverified account: no session, ask for the code."""
+    return {"verification_required": True, "email": user["email"], "expires_in": CODE_SECONDS}
+
+
 @app.post("/api/auth/register", status_code=201)
-def register(req: RegisterRequest, response: Response):
-    """Create an account (the C in CRUD) and log in."""
-    first_account = users.count() == 0
+def register(req: RegisterRequest):
+    """Create an account (the C in CRUD). It starts unverified: a 6-digit code is emailed, and
+    the account can sign in only after that code is typed (/api/auth/verify-email)."""
     try:
         user = users.register(req.name, req.email, req.password)
     except AuthError as e:
         raise _auth_error(e) from e
-    if first_account:
-        # Repositories imported before accounts existed belong to the first account.
-        for meta in store.list():
-            if not meta.get("owner_id"):
-                store.update(meta["id"], owner_id=user["id"])
-    return _start_session(response, user)
+    _send_code(user)
+    return _verification_needed(user)
 
 
 @app.post("/api/auth/login")
@@ -226,7 +260,57 @@ def login(req: LoginRequest, response: Response):
         user = users.authenticate(req.email, req.password)
     except AuthError as e:
         raise _auth_error(e) from e
+    if not user["verified"]:  # right password, but the email was never confirmed
+        _send_code(user)
+        return _verification_needed(user)
     return _start_session(response, user, remember=req.remember)
+
+
+class VerifyEmailRequest(BaseModel):
+    email: str = Field(max_length=200)
+    code: str = Field(max_length=20)
+    remember: bool = False
+
+
+class ResendCodeRequest(BaseModel):
+    email: str = Field(max_length=200)
+
+
+@app.post("/api/auth/verify-email")
+def verify_email(req: VerifyEmailRequest, response: Response):
+    """Check the emailed code. Right: the account is verified and signed in."""
+    try:
+        user = users.verify_email(req.email, req.code)
+    except AuthError as e:
+        raise _auth_error(e) from e
+    if users.count_verified() == 1:
+        # Repositories imported before accounts existed belong to the first verified account
+        # (not to the first sign-up: that one might be a fake address that is never verified).
+        for meta in store.list():
+            if not meta.get("owner_id"):
+                store.update(meta["id"], owner_id=user["id"])
+    return _start_session(response, user, remember=req.remember)
+
+
+@app.get("/api/auth/delivery-status")
+def code_delivery_status(email: str = ""):
+    """Did the last code reach the inbox? 'bounced' means the address doesn't exist.
+    Answered only for an unverified account that was sent a code in the last 15 minutes
+    (by then a bounce has long arrived); otherwise 'unknown'."""
+    sent_at = users.last_code_sent_at(email, 15 * 60)
+    if sent_at is None:
+        return {"status": "unknown"}
+    return {"status": delivery_status(email.strip().lower(), sent_at)}
+
+
+@app.post("/api/auth/resend-code")
+def resend_code(req: ResendCodeRequest):
+    """Send a new code. The reply is the same whether or not the email has an account."""
+    user = users.user_by_email(req.email)
+    if user and not user["verified"]:
+        _send_code(user)
+    return {"message": "If that account still needs verifying, a new code has been sent.",
+            "expires_in": CODE_SECONDS}
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -250,8 +334,7 @@ def forgot_password(req: ForgotPasswordRequest):
     created = users.create_reset(req.email)
     if created:
         user, token = created
-        threading.Thread(target=send_password_reset, args=(user["email"], user["name"], token),
-                         daemon=True).start()
+        _background(send_password_reset, user["email"], user["name"], token)
     return {"message": FORGOT_MESSAGE}
 
 
@@ -519,6 +602,8 @@ def set_test_execution(repo_id: str, req: TestExecutionRequest, user: dict = Dep
     meta = _meta_or_404(repo_id, user)
     if meta["status"] != "ready":
         raise HTTPException(409, "Repository is not ready")
+    if req.enabled and not settings.code_execution_enabled:
+        raise HTTPException(403, "Running tests is turned off on this server (public demo).")
     meta = store.update(repo_id, allow_execution=req.enabled)
     env_status = (meta.get("test_env") or {}).get("status")
     if req.enabled and env_status not in ("ready", "creating"):
@@ -661,3 +746,32 @@ def chat(repo_id: str, req: ChatRequest, user: dict = Depends(current_user)):
         events(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ------------------------------------------------------------------ the website (production)
+def serve_website(target: FastAPI, dist: Path) -> None:
+    """`npm run build` puts the frontend in frontend/dist. Serving it from this server makes the
+    app ONE server on ONE port (as in the Docker image): the browser loads the page and calls
+    /api/... on the same address. In development Vite serves the page instead."""
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    dist = dist.resolve()
+    if (dist / "assets").is_dir():
+        target.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    @target.get("/{path:path}", include_in_schema=False)
+    def website(path: str):
+        """A real file (favicon, logo...) or, for any page such as /repos/abc, index.html:
+        the React app reads the address and shows the right page."""
+        if path == "api" or path.startswith("api/"):
+            raise HTTPException(404, "Not found")
+        file = (dist / path).resolve()
+        if path and file.is_file() and file.is_relative_to(dist):
+            return FileResponse(file)
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+# Added last, so every /api route above is matched first.
+if (settings.frontend_dist / "index.html").exists() and "pytest" not in sys.modules:
+    serve_website(app, settings.frontend_dist)

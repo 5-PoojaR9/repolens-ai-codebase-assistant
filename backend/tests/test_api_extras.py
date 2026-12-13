@@ -12,6 +12,7 @@ from app.services.auth import UserStore
 from app.services.chats import ChatStore
 from app.services.livedb import LiveDbManager
 from app.services.sqlschema import SchemaManager
+from helpers import signup_verified
 
 
 @pytest.fixture
@@ -25,8 +26,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "live_db", live)
     monkeypatch.setattr(main, "schemas", SchemaManager(store, live))
     c = TestClient(main.app)
-    r = c.post("/api/auth/register", json={"name": "A", "email": "a@example.com", "password": "secret-pass-1"})
-    user = r.json()
+    user = signup_verified(c, "A", "a@example.com", "secret-pass-1")
     repo = store.create("r", "zip", "r.zip", owner_id=user["id"])
     store.update(repo["id"], status="ready")
     (store.source_dir(repo["id"])).mkdir(parents=True)
@@ -81,7 +81,7 @@ def test_chat_history_endpoints(env):
     assert c.delete(f"/api/repos/{repo_id}/chats/0123456789abcdef").status_code == 204
     assert c.get(f"/api/repos/{repo_id}/chats").json() == []
     other = TestClient(main.app)  # another account cannot see the repository's chats
-    other.post("/api/auth/register", json={"name": "B", "email": "b@example.com", "password": "secret-pass-2"})
+    signup_verified(other, "B", "b@example.com", "secret-pass-2")
     assert other.get(f"/api/repos/{repo_id}/chats").status_code == 404
 
 

@@ -3,6 +3,11 @@
 * Passwords are never stored: only a salted scrypt hash (Python's hashlib, no extra library).
 * "Forgot password" creates a random one-time reset token, valid for 30 minutes. Only its
   SHA-256 hash is stored; using it sets the new password and logs out every session.
+* Email verification: a new account starts unverified and cannot log in until its owner types
+  the 6-digit code emailed to them. That proves the inbox exists and belongs to them. A code
+  works for 30 seconds and allows 5 wrong tries; only its hash is stored. Changing the email
+  makes the account unverified again, and a reset link (which also proves the inbox) verifies it.
+  Sign-ups that are never verified (fake or mistyped addresses) are deleted after 24 hours.
 * A login creates a random session token. The browser keeps it in an httpOnly cookie (page
   scripts cannot read it); the database keeps only its SHA-256 hash, so a leaked database file
   does not give anyone a working session.
@@ -25,6 +30,10 @@ SHORT_SESSION_SECONDS = 12 * 3600       # otherwise: until the browser closes, a
 RESET_SECONDS = 30 * 60          # a password-reset link works for 30 minutes
 RESET_LIMIT = 3                  # at most 3 reset links per account ...
 RESET_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes (stops someone flooding an inbox)
+CODE_SECONDS = 30               # a verification code works for 30 seconds
+CODE_ATTEMPTS = 5               # wrong tries allowed per code
+CODE_LIMIT = 5                  # at most 5 codes per account ...
+CODE_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes
 MIN_PASSWORD = 8
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -54,6 +63,11 @@ def verify_password(password: str, stored: str) -> bool:
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _code_hash(user_id: str, code: str) -> str:
+    # The account id is mixed in, so the same code for two accounts gives different hashes.
+    return hashlib.sha256(f"{user_id}:{code}".encode()).hexdigest()
 
 
 def _clean_email(email: str) -> str:
@@ -158,12 +172,30 @@ class UserStore:
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS email_codes (
+                    code_hash TEXT NOT NULL,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                );
             """)
+            columns = {r["name"] for r in self._db.execute("PRAGMA table_info(users)")}
+            if "verified" not in columns:
+                # Accounts made before verification existed count as verified (DEFAULT 1),
+                # so nobody is locked out; new accounts are inserted with verified = 0.
+                self._db.execute("ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
+            if "verified_at" not in columns:
+                # When the email was FIRST verified. NULL = never: such a sign-up is deleted after
+                # 24 hours. (An email change makes `verified` 0 again but keeps this, so a real
+                # account that is re-confirming a new address is never deleted.)
+                self._db.execute("ALTER TABLE users ADD COLUMN verified_at REAL")
+                self._db.execute("UPDATE users SET verified_at = created_at WHERE verified = 1")
 
     @staticmethod
     def _public(row) -> dict:
         return {"id": row["id"], "email": row["email"], "name": row["name"],
-                "created_at": row["created_at"]}
+                "created_at": row["created_at"], "verified": bool(row["verified"])}
 
     # ---------------------------------------------------------------- create / read
     def count(self) -> int:
@@ -171,15 +203,26 @@ class UserStore:
             return self._db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
 
     def register(self, name: str, email: str, password: str) -> dict:
+        """A new, unverified account. Signing up again with the email of an account that was
+        never verified replaces it: nobody proved they own that inbox, so it must not block
+        the real owner from signing up."""
         name, email = _clean_name(name), _check_new_email(email)
         _check_password(password)
         user_id = uuid.uuid4().hex[:16]
         with self._lock, self._db:
-            if self._db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+            old = self._db.execute("SELECT id, verified FROM users WHERE email = ?", (email,)).fetchone()
+            if old and old["verified"]:
                 raise AuthError("An account with this email already exists. Log in instead.", 409)
-            self._db.execute(
-                "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-                (user_id, email, name, hash_password(password), time.time()))
+            if old:
+                user_id = old["id"]
+                self._db.execute("UPDATE users SET name = ?, password_hash = ?, created_at = ? WHERE id = ?",
+                                 (name, hash_password(password), time.time(), user_id))
+                self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            else:
+                self._db.execute(
+                    "INSERT INTO users (id, email, name, password_hash, created_at, verified) "
+                    "VALUES (?, ?, ?, ?, ?, 0)",
+                    (user_id, email, name, hash_password(password), time.time()))
         return self.get(user_id)
 
     def get(self, user_id: str) -> dict | None:
@@ -194,6 +237,92 @@ class UserStore:
         if not row or not verify_password(password or "", row["password_hash"]):
             raise AuthError("Wrong email or password.", 401)  # same message: don't reveal which
         return self._public(row)
+
+    # ---------------------------------------------------------------- email verification
+    def create_code(self, user_id: str) -> str | None:
+        """A new 6-digit code for this account, or None when it may not get one right now:
+        already verified, the last code is still valid (wait for it to expire), or too many
+        codes were sent recently (stops someone flooding an inbox)."""
+        now = time.time()
+        code = f"{secrets.randbelow(10**6):06d}"
+        with self._lock, self._db:
+            row = self._db.execute("SELECT verified FROM users WHERE id = ?", (user_id,)).fetchone()
+            if not row or row["verified"]:
+                return None
+            self._db.execute("DELETE FROM email_codes WHERE created_at < ?", (now - CODE_WINDOW_SECONDS,))
+            recent = self._db.execute(
+                "SELECT COUNT(*), MAX(expires_at) FROM email_codes WHERE user_id = ?", (user_id,)).fetchone()
+            if recent[0] >= CODE_LIMIT or (recent[1] or 0) > now:
+                return None
+            self._db.execute(
+                "INSERT INTO email_codes (code_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (_code_hash(user_id, code), user_id, now, now + CODE_SECONDS))
+        return code
+
+    def user_by_email(self, email: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM users WHERE email = ?",
+                                   ((email or "").strip().lower(),)).fetchone()
+        return self._public(row) if row else None
+
+    def verify_email(self, email: str, code: str) -> dict:
+        """Check the code typed for this email. Right: the account is verified. Wrong: one of
+        the code's 5 tries is used up."""
+        code = "".join(ch for ch in (code or "") if ch.isdigit())
+        now = time.time()
+        with self._lock, self._db:
+            user = self._db.execute("SELECT * FROM users WHERE email = ?",
+                                    ((email or "").strip().lower(),)).fetchone()
+            if user and user["verified"]:
+                return self._public(user)
+            latest = user and self._db.execute(
+                "SELECT rowid, * FROM email_codes WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                (user["id"],)).fetchone()
+            if not latest or latest["expires_at"] <= now:
+                raise AuthError("This code has expired. Click \"Send a new code\".", 400)
+            if latest["attempts"] >= CODE_ATTEMPTS:
+                raise AuthError("Too many wrong tries. Click \"Send a new code\".", 429)
+            wrong = not hmac.compare_digest(_code_hash(user["id"], code), latest["code_hash"])
+            if wrong:
+                # Saved before the error is raised: raising inside this block would roll it back.
+                self._db.execute("UPDATE email_codes SET attempts = attempts + 1 WHERE rowid = ?",
+                                 (latest["rowid"],))
+            else:
+                self._db.execute("UPDATE users SET verified = 1, verified_at = COALESCE(verified_at, ?) "
+                                 "WHERE id = ?", (now, user["id"]))
+                self._db.execute("DELETE FROM email_codes WHERE user_id = ?", (user["id"],))
+        if wrong:
+            left = CODE_ATTEMPTS - latest["attempts"] - 1
+            raise AuthError(f"That code is not correct. {left} {'try' if left == 1 else 'tries'} left."
+                            if left else "Too many wrong tries. Click \"Send a new code\".", 400)
+        return self.get(user["id"])
+
+    def last_code_sent_at(self, email: str, within_seconds: float) -> float | None:
+        """When the latest code was sent to this still-unverified account, if that was within
+        the last `within_seconds`; otherwise None."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT MAX(email_codes.created_at) FROM email_codes JOIN users ON users.id = email_codes.user_id "
+                "WHERE users.email = ? AND users.verified = 0",
+                ((email or "").strip().lower(),)).fetchone()
+        sent = row[0] if row else None
+        return sent if sent and sent > time.time() - within_seconds else None
+
+    def count_verified(self) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM users WHERE verified_at IS NOT NULL").fetchone()[0]
+
+    def delete_unverified(self, older_than_seconds: float) -> int:
+        """Delete sign-ups whose email was never verified and that are older than this (fake or
+        mistyped addresses). Accounts that were verified once are never touched."""
+        cutoff = time.time() - older_than_seconds
+        with self._lock, self._db:
+            ids = [r[0] for r in self._db.execute(
+                "SELECT id FROM users WHERE verified = 0 AND verified_at IS NULL AND created_at < ?", (cutoff,))]
+            for table in ("sessions", "password_resets", "email_codes"):
+                self._db.executemany(f"DELETE FROM {table} WHERE user_id = ?", [(i,) for i in ids])
+            self._db.executemany("DELETE FROM users WHERE id = ?", [(i,) for i in ids])
+        return len(ids)
 
     # ---------------------------------------------------------------- sessions
     def create_session(self, user_id: str, seconds: int = SESSION_SECONDS) -> str:
@@ -265,8 +394,10 @@ class UserStore:
             if not row:
                 raise AuthError("This reset link is invalid or has expired. Request a new one.", 400)
             user_id = row["user_id"]
-            self._db.execute("UPDATE users SET password_hash = ? WHERE id = ?",
-                             (hash_password(new_password), user_id))
+            # The link arrived in the inbox, which proves the address too: verified.
+            self._db.execute("UPDATE users SET password_hash = ?, verified = 1, "
+                             "verified_at = COALESCE(verified_at, ?) WHERE id = ?",
+                             (hash_password(new_password), time.time(), user_id))
             self._db.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         return self.get(user_id)
@@ -283,11 +414,12 @@ class UserStore:
             raise AuthError("Account not found.", 404)
         if not verify_password(current_password or "", row["password_hash"]):
             raise AuthError("Your current password is not correct.", 403)
-        fields: dict[str, str] = {}
+        fields: dict[str, object] = {}
         if name is not None and _clean_name(name) != row["name"]:
             fields["name"] = _clean_name(name)
         if email is not None and _clean_email(email) != row["email"]:
             fields["email"] = _check_new_email(email)
+            fields["verified"] = 0  # the new address must be confirmed at the next sign-in
         if new_password:
             _check_password(new_password)
             fields["password_hash"] = hash_password(new_password)
@@ -313,4 +445,5 @@ class UserStore:
         with self._lock, self._db:
             self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM email_codes WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM users WHERE id = ?", (user_id,))

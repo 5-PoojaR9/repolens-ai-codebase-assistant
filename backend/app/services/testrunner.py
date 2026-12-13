@@ -245,6 +245,12 @@ class TestRunner:
         return env
 
     def run(self, repo_id: str, test_path: str, test_code: str, target: str | None = None) -> dict:
+        from app.config import settings
+
+        if not settings.code_execution_enabled:
+            raise ExecutionDisabled(
+                "Running tests is turned off on this server (CODE_EXECUTION_ENABLED=false). "
+                "Generate the tests and run them yourself.")
         meta = self.store.get(repo_id) or {}
         if not meta.get("allow_execution"):
             raise ExecutionDisabled(

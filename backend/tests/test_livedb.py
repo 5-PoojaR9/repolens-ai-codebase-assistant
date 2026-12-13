@@ -55,6 +55,12 @@ def test_jpa_entities_become_tables_with_spring_naming():
     assert cols["assigned_advisor_id"].fk == "service_advisor.id"
 
 
+# Spaces, "@" and "!" never occur in encrypted (base64) text, so finding this in the saved file
+# can only mean the password was stored in plain text. (A short "pw" also appears in random
+# ciphertext now and then, which made this test fail about 1 run in 30.)
+SECRET = "my p@ss word!"
+
+
 @pytest.fixture
 def project(tmp_path):
     store = rs.RepoStore(tmp_path)
@@ -98,7 +104,7 @@ def test_schema_uses_code_until_a_database_is_connected(project):
 
     with pytest.raises(DbError, match="not found"):
         live.save(repo_id, DbConfig("sqlite", database=str(data / "missing.db")))
-    live.save(repo_id, DbConfig("sqlite", database=str(db), password="pw"))
+    live.save(repo_id, DbConfig("sqlite", database=str(db), password=SECRET))
     merged = schemas.get(repo_id)
     assert merged["database"]["connected"] and merged["database"]["tables"] == 2
     by_name = {t["name"]: t for t in merged["tables"]}
@@ -106,8 +112,8 @@ def test_schema_uses_code_until_a_database_is_connected(project):
     assert by_name["vehicles"]["origin"] == "database"
     assert {c["name"]: c["fk"] for c in by_name["vehicles"]["columns"]}["customer_id"] == "customer.id"
     # the password is stored encrypted and read back
-    assert "pw" not in (store.repo_dir(repo_id) / "database.json").read_text()
-    assert live.config(repo_id).password == "pw"
+    assert SECRET not in (store.repo_dir(repo_id) / "database.json").read_text()
+    assert live.config(repo_id).password == SECRET
     assert "password" not in live.config(repo_id).public()
     # SQL is now checked against the real tables
     assert validate_sql("SELECT name FROM customer", merged)["valid"]

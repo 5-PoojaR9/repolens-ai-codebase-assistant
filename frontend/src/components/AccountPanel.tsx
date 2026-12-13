@@ -42,7 +42,11 @@ export default function AccountPanel({
     onError: (e) => toast.error("Could not save your account", { description: (e as Error).message }),
     onSuccess: (updated) => {
       qc.setQueryData(keys.me, updated);
-      toast.success("Account saved", newPassword ? { description: "Your password was changed and other devices were signed out." } : undefined);
+      const notes = [
+        newPassword && "Your password was changed and other devices were signed out.",
+        !updated.verified && `Next time you sign in, we'll email a code to ${updated.email} to confirm it.`,
+      ].filter(Boolean).join(" ");
+      toast.success("Account saved", notes ? { description: notes } : undefined);
       setCurrentPassword("");
       setNewPassword("");
     },

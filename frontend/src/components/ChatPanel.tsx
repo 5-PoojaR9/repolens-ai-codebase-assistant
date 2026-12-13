@@ -8,7 +8,7 @@ import {
   MessageSquare, Search, Sparkles, Square,
 } from "lucide-react";
 import { AgentEvent, api, ChatMessage, Mode, Repo, SqlCheck, streamChat, TestRun } from "../api";
-import { useRefresh } from "../queries";
+import { useHealth, useRefresh } from "../queries";
 import { cn } from "../lib/utils";
 import type { FileTarget } from "./FileViewer";
 import SqlCheckCard from "./SqlCheckCard";
@@ -229,6 +229,19 @@ function ExecutionBanner({ repo }: { repo: Repo }) {
   });
   const env = repo.test_env;
   const error = toggle.error ? <Alert variant="destructive" className="mt-2">{(toggle.error as Error).message}</Alert> : null;
+  const executionAllowed = useHealth().data?.code_execution !== false;
+
+  if (!executionAllowed) {
+    return (
+      <div className="exec-banner mb-2 flex flex-wrap items-center gap-2 rounded-lg border bg-secondary/60 px-3 py-2 text-[13px]">
+        <FlaskConical className="h-4 w-4 text-primary" />
+        <span>
+          Tests are generated but <strong>not run</strong> on this public demo: running uploaded code is turned off
+          for safety. Run RepoLens on your own computer to execute them.
+        </span>
+      </div>
+    );
+  }
 
   if (!repo.allow_execution) {
     return (

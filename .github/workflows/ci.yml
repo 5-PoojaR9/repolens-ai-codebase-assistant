@@ -1,0 +1,102 @@
+# CI/CD: on every push and pull request GitHub checks the project automatically.
+#   1. backend   - installs the Python dependencies and runs all the tests (offline, no API keys)
+#   2. frontend  - type-checks and builds the React app
+#   3. docker    - builds the Docker image, starts it and checks that it answers
+#   4. deploy    - only on the main branch, only when all three passed, and only once the
+#                  HF_TOKEN secret is set: publishes the app to a Hugging Face Space (the live demo)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+        env:
+          DATA_DIR: ${{ runner.temp }}/data
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit -p .
+      - run: npm run build
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t repolens .
+      - name: Start the container and check it answers
+        run: |
+          docker run -d --name app -p 7860:7860 repolens
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:7860/api/health && break
+            sleep 2
+          done
+          curl -sf http://localhost:7860/api/health | grep -q '"status":"ok"'
+          curl -sf http://localhost:7860/ | grep -q '<div id="root">'
+          curl -sf http://localhost:7860/login | grep -q '<div id="root">'
+      - if: failure()
+        run: docker logs app
+
+  deploy:
+    name: Deploy live demo
+    needs: [backend, frontend, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_SPACE: ${{ vars.HF_SPACE }}   # e.g. your-hf-username/repolens
+    steps:
+      - name: Skip when the live demo isn't set up yet
+        if: env.HF_TOKEN == '' || env.HF_SPACE == ''
+        run: echo "::notice::No HF_TOKEN secret / HF_SPACE variable yet, so nothing is deployed. See README > Live demo."
+      - uses: actions/checkout@v4
+        if: env.HF_TOKEN != '' && env.HF_SPACE != ''
+        with:
+          fetch-depth: 1
+      - name: Push the code to the Hugging Face Space (it builds the Dockerfile)
+        if: env.HF_TOKEN != '' && env.HF_SPACE != ''
+        run: |
+          # A Space reads its settings from the top of its README.
+          printf -- '---\ntitle: RepoLens\nemoji: 🔎\ncolorFrom: purple\ncolorTo: indigo\nsdk: docker\napp_port: 7860\npinned: false\nshort_description: AI codebase assistant - ask questions about any repository\n---\n\n' > space-header.md
+          cat space-header.md README.md > README.space.md && mv README.space.md README.md && rm space-header.md
+          rm -rf .github   # workflows mean nothing on Hugging Face
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout --orphan space
+          git add -A
+          git commit -q -m "Deploy ${GITHUB_SHA::7}"
+          git push --force "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}" space:main

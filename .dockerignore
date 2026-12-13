@@ -1,0 +1,22 @@
+# Only the source code goes into the image: no secrets, no local data, no build leftovers.
+.git
+.github
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.venv
+**/node_modules
+frontend/dist
+frontend/tsconfig.tsbuildinfo
+data
+backend/data
+backend/.env
+**/.env
+secret_key.txt
+reset-mysql-password.ps1
+VSM
+*.zip
+*.png
+*.pdf
+backend/tests
+backend/eval

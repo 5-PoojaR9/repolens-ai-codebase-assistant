@@ -1,5 +1,7 @@
 # RepoLens: AI Codebase Assistant
 
+[![CI](https://github.com/5-PoojaR9/repolens-ai-codebase-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/5-PoojaR9/repolens-ai-codebase-assistant/actions/workflows/ci.yml)
+
 Import a GitHub repository or a ZIP file and ask questions about the code in plain English.
 RepoLens finds bugs, explains functions, writes documentation and unit tests, and turns
 prompts into SQL. Every answer cites exact `file:line` locations that you can click.
@@ -127,7 +129,16 @@ contain 98% of the expected facts, and every citation points at a real file and 
   as for a repository that doesn't exist. Accounts live in SQLite (`data/app.db`). Passwords
   are stored only as salted `scrypt` hashes. Sessions use a random token in an httpOnly,
   SameSite=Lax cookie, and only its SHA-256 hash is stored. Changing your password logs out
-  your other sessions, and deleting your account deletes all your repositories. **Forgot password?** on the login page creates a one-time reset link (valid 30 minutes; only its hash is stored). It is emailed when SMTP is set up in `.env`, otherwise printed in the backend terminal. The reply is the same for unknown emails, so it can't be used to find out who has an account, and using the link logs out every other session. Repositories
+  your other sessions, and deleting your account deletes all your repositories. **Forgot password?** on the login page creates a one-time reset link (valid 30 minutes; only its hash is stored). It is emailed when SMTP is set up in `.env`, otherwise printed in the backend terminal. The reply is the same for unknown emails, so it can't be used to find out who has an account, and using the link logs out every other session.
+  **Email verification:** a new account can't sign in until its owner types the 6-digit code
+  emailed to them, which proves the inbox is real and theirs. The code works for 30 seconds,
+  allows 5 wrong tries and is stored only as a hash; at most 5 codes per account every
+  15 minutes. Changing the email asks for a code again at the next sign-in, a reset link also
+  counts as proof, and an unverified sign-up can't block the real owner of that address.
+  If the address doesn't exist, its mail server bounces the code email a few seconds later; the
+  verify screen asks Brevo's API (`BREVO_API_KEY`) and says *"This email address doesn't seem to
+  exist"* instead of waiting. Sign-ups never verified are deleted after 24 hours.
+  Accounts made before this feature count as verified. Repositories
   imported before accounts existed belong to the first account created.
 * **Task modes.** Ask, Explain, Find bugs, Docs, Tests and SQL. Each mode adds its own
   instructions to the prompt. For example, SQL mode first finds the repo's real schema.
@@ -187,6 +198,44 @@ cd backend
 .\.venv\Scripts\python -m pytest -q
 ```
 
+## Run with Docker (one container)
+
+The `Dockerfile` builds the React app, then runs the Python API, which also serves the website:
+the whole app is **one server on one port**.
+
+```powershell
+docker build -t repolens .
+docker run -p 7860:7860 -e GROQ_API_KEY=your-key -v repolens-data:/data repolens
+```
+Open http://localhost:7860. Every setting from `backend/.env` can be passed with `-e NAME=value`;
+`.env` itself is never copied into the image (`.dockerignore`), so no secret ends up inside it.
+`-v repolens-data:/data` keeps accounts and imported repositories when the container restarts.
+In the image, running generated tests is **off** (`CODE_EXECUTION_ENABLED=false`): on a public
+server anyone could import a repository, and running its code would run a stranger's code on
+your server. Tests are still generated; Tests mode says they aren't run there.
+
+## CI/CD and the live demo
+
+Every push runs [GitHub Actions](.github/workflows/ci.yml): the backend tests, a type-check and
+build of the frontend, and a build of the Docker image that is started and checked. On `main`,
+when all of that passes, the same commit is deployed to a **Hugging Face Space** (free: 2 CPUs,
+16 GB RAM, enough for the local embedding model).
+
+One-time setup of the live demo:
+1. Create a free account at https://huggingface.co, then **New Space**: name `repolens`,
+   SDK **Docker**, template **Blank**, hardware **CPU basic (free)**, public.
+2. In the Space: **Settings > Variables and secrets**, add the secrets the app needs:
+   `GROQ_API_KEY`, the `SMTP_...` lines and `BREVO_API_KEY` (optional), and
+   `APP_URL` = `https://<your-hf-username>-repolens.hf.space` (used in password-reset links).
+3. On Hugging Face: **Settings > Access Tokens > Create new token**, type **Write**.
+4. On GitHub: **Settings > Secrets and variables > Actions**: a secret `HF_TOKEN` (that token)
+   and, on the **Variables** tab, `HF_SPACE` = `<your-hf-username>/repolens`.
+5. Push (or **Actions > CI > Run workflow**). The Space builds the image and goes live at
+   `https://<your-hf-username>-repolens.hf.space`.
+
+Free Spaces have no permanent disk: accounts and imported repositories are reset when the Space
+restarts (after 48 hours without visitors, or a new deploy). Fine for a demo.
+
 ## Evaluation
 
 Two evaluations run against repositories you have imported (`click`, `demo-buggy-shop` and
@@ -240,6 +289,8 @@ Find-bugs answers are graded from the chat text only, so nothing is saved to Fin
 | DELETE | `/api/repos/{id}` | Delete a repo and its index |
 | GET | `/api/repos/{id}/tree` · `/file?path=` | Browse source files |
 | POST | `/api/auth/register` · `/api/auth/login` · `/api/auth/logout` | Sign up, log in, log out (session cookie) |
+| POST | `/api/auth/verify-email` · `/api/auth/resend-code` | Type the emailed 6-digit code (signs in) · send a new code |
+| GET | `/api/auth/delivery-status?email=` | Did the last code reach the inbox: `bounced` / `delivered` / `pending` / `unknown` |
 | POST | `/api/auth/forgot-password` · GET/POST `/api/auth/reset-password` | Send a reset link · check it · set a new password with it |
 | GET / PATCH / DELETE | `/api/account` | Read, update (needs current password), delete own account and its repos |
 | GET | `/api/repos/{id}/findings` | Bugs saved from Find bugs reviews |
@@ -267,4 +318,5 @@ Find-bugs answers are graded from the chat text only, so nothing is saved to Fin
 - [x] Evaluation: labelled code-search set with cross-validation, LLM-judged answer evaluation
 - [x] Learned search ranker (scikit-learn), HuggingFace reranker option, LangGraph agent
 - [x] JPA `@Entity` schema discovery, live database connection with read-only queries, chat history
+- [x] Docker image, CI/CD with GitHub Actions, live demo on Hugging Face Spaces
 - [ ] Later: git diff / PR review, desktop app

@@ -1,8 +1,8 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, Bug, KeyRound, LogIn, UserPlus, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
-import { api } from "../api";
+import { ArrowRight, Bug, CircleCheck, KeyRound, LogIn, MailCheck, MailX, RotateCw, UserPlus, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
+import { api, needsVerification, type User, type VerificationNeeded } from "../api";
 import { keys, useHealth } from "../queries";
 import { markSignedIn } from "../session";
 import { emailTypoSuggestion } from "../lib/emailTypos";
@@ -27,22 +27,89 @@ const FEATURES = [
 /** Log in / sign up (route /login): brand story on the left, the form on the right. */
 export default function AuthScreen() {
   const qc = useQueryClient();
-  const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "forgot" | "verify">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
+  // Email verification: the address the code was sent to, the typed code, and when it expires.
+  const [verifying, setVerifying] = useState<{ email: string; fromSignup: boolean } | null>(null);
+  const [code, setCode] = useState("");
+  const [expiresAt, setExpiresAt] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (mode !== "verify") return;
+    const t = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(t);
+  }, [mode]);
+  const secondsLeft = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+
+  // After each code is sent, ask whether it reached the inbox: every 4 s for the first minute,
+  // then every 10 s up to 5 minutes (Brevo's report can lag the real bounce by a minute or more).
+  // A bounce means the address doesn't exist: say so instead of waiting for a code that never comes.
+  const [delivery, setDelivery] = useState<"bounced" | "delivered" | "pending" | "unknown">("pending");
+  useEffect(() => {
+    if (mode !== "verify" || !verifying) return;
+    setDelivery("pending");
+    let stopped = false;
+    const started = Date.now();
+    async function poll() {
+      if (stopped) return;
+      const r = await api.deliveryStatus(verifying!.email).catch(() => ({ status: "unknown" as const }));
+      if (stopped) return;
+      setDelivery(r.status);
+      const age = Date.now() - started;
+      if (r.status === "pending" && age < 5 * 60_000) setTimeout(poll, age < 60_000 ? 4000 : 10_000);
+    }
+    const first = setTimeout(poll, 3000);
+    return () => {
+      stopped = true;
+      clearTimeout(first);
+    };
+  }, [mode, verifying, expiresAt]);
+  const bounced = delivery === "bounced";
   const health = useHealth().data;
   const notice = useCardNotice(); // pop-ups for this form appear inside the card
 
+  function signedIn(user: User, welcome: boolean) {
+    markSignedIn(remember);
+    if (welcome) toast.success(`Welcome to RepoLens, ${user.name.split(" ")[0]}! Your email is verified and your account is ready.`);
+    qc.setQueryData(keys.me, user);
+  }
+
+  function askForCode(r: VerificationNeeded, fromSignup: boolean) {
+    setVerifying({ email: r.email, fromSignup });
+    setCode("");
+    setExpiresAt(Date.now() + r.expires_in * 1000);
+    setNow(Date.now());
+    setMode("verify");
+    notice.show({ kind: "success", title: `We sent a 6-digit code to ${r.email}.` });
+  }
+
   const submit = useMutation({
-    mutationFn: () => (mode === "login" ? api.login(email, password, remember) : api.register(name, email, password)),
-    onSuccess: (user) => {
-      markSignedIn(mode === "login" && remember);
-      if (mode === "signup") toast.success(`Welcome to RepoLens, ${user.name.split(" ")[0]}! Your account is ready.`);
-      qc.setQueryData(keys.me, user);
+    mutationFn: (): Promise<User | VerificationNeeded> =>
+      mode === "login" ? api.login(email, password, remember) : api.register(name, email, password),
+    onSuccess: (r) => {
+      if (needsVerification(r)) askForCode(r, mode === "signup");
+      else signedIn(r, false);
     },
     onError: (e) => notice.show({ kind: "error", title: mode === "login" ? "Sign-in failed" : "Could not create the account", lines: [(e as Error).message] }),
+  });
+  const verify = useMutation({
+    mutationFn: () => api.verifyEmail(verifying!.email, code, remember),
+    onSuccess: (user) => signedIn(user, true),
+    onError: (e) => notice.show({ kind: "error", title: "Could not verify the code", lines: [(e as Error).message] }),
+  });
+  const resend = useMutation({
+    mutationFn: () => api.resendCode(verifying!.email),
+    onSuccess: (r) => {
+      setCode("");
+      setExpiresAt(Date.now() + r.expires_in * 1000);
+      setNow(Date.now());
+      verify.reset();
+      notice.show({ kind: "success", title: `A new code was sent to ${verifying!.email}.` });
+    },
+    onError: (e) => notice.show({ kind: "error", title: "Could not send a new code", lines: [(e as Error).message] }),
   });
   const forgot = useMutation({
     mutationFn: () => api.forgotPassword(email),
@@ -57,7 +124,7 @@ export default function AuthScreen() {
   const allowedDomains = health?.email_domains ?? [];
   const v = useValidation({
     name: mode === "signup" ? checkName(name) : null,
-    email: checkEmail(email, { allowedDomains: mode === "signup" ? allowedDomains : [] }),
+    email: mode === "verify" ? null : checkEmail(email, { allowedDomains: mode === "signup" ? allowedDomains : [] }),
     password: mode === "signup" ? checkNewPassword(password) : mode === "login" ? checkRequiredPassword(password) : null,
   });
 
@@ -65,6 +132,7 @@ export default function AuthScreen() {
     setMode(next);
     submit.reset();
     forgot.reset();
+    verify.reset();
     notice.hide();
     // After the click has finished: the tab switches on mouse-down, and the field being left
     // reports its blur ("touched") only afterwards, which would show its error straight away.
@@ -73,6 +141,11 @@ export default function AuthScreen() {
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
+    if (mode === "verify") {
+      if (code.length !== 6) notice.show({ kind: "error", title: "Enter the 6-digit code from the email." });
+      else verify.mutate();
+      return;
+    }
     // Problems show in a pop-up; a mistyped provider gets a one-click fix button in it.
     const fix = emailFix;
     if (!v.validateAll({ notify: notice.show, action: fix ? { label: "Use it", onClick: () => setEmail(fix) } : undefined })) return;
@@ -84,10 +157,11 @@ export default function AuthScreen() {
     login: { icon: LogIn, title: "Welcome back", text: "Sign in to continue to your workspace." },
     signup: { icon: UserPlus, title: "Create your account", text: "Set up your workspace in under a minute." },
     forgot: { icon: KeyRound, title: "Reset your password", text: "Enter the email address on your account and we'll send you a secure reset link." },
+    verify: { icon: MailCheck, title: "Verify your email", text: `Enter the 6-digit code we sent to ${verifying?.email ?? "your email"}.` },
   }[mode];
   const HeadingIcon = heading.icon;
   const emailFix = emailTypoSuggestion(email); // "gmoul.com" -> "gmail.com": offered as a one-click fix
-  const pending = mode === "forgot" ? forgot.isPending : submit.isPending;
+  const pending = mode === "forgot" ? forgot.isPending : mode === "verify" ? verify.isPending : submit.isPending;
 
   return (
     <div className="auth-page brand-backdrop grid min-h-full lg:grid-cols-[1.1fr_1fr]">
@@ -142,7 +216,7 @@ export default function AuthScreen() {
               <CardDescription>{heading.text}</CardDescription>
             </CardHeader>
             <CardContent className="p-7 pt-4">
-              {mode !== "forgot" && (
+              {mode !== "forgot" && mode !== "verify" && (
                 <Tabs value={mode} onValueChange={(v) => switchMode(v as typeof mode)}>
                   <TabsList className="tabs mb-5 w-full">
                     <TabsTrigger value="login">Sign in</TabsTrigger>
@@ -150,7 +224,52 @@ export default function AuthScreen() {
                   </TabsList>
                 </Tabs>
               )}
-              {(
+              {mode === "verify" ? (
+              <form className="flex flex-col gap-4" onSubmit={onSubmit} noValidate>
+                <div className="grid gap-2">
+                  <Label htmlFor="auth-code">Verification code</Label>
+                  <Input id="auth-code" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6}
+                    placeholder="••••••" value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    className="h-12 text-center font-mono text-2xl tracking-[0.5em]" />
+                  {!bounced && (
+                    <p className={"text-xs " + (secondsLeft ? "text-muted-foreground" : "text-destructive")}>
+                      {secondsLeft
+                        ? `The code expires in ${secondsLeft} second${secondsLeft === 1 ? "" : "s"}.`
+                        : "This code has expired. Send a new one."}
+                    </p>
+                  )}
+                  {delivery === "delivered" && (
+                    <p className="flex items-center gap-1.5 text-xs text-emerald-600">
+                      <CircleCheck className="h-3.5 w-3.5" />Delivered. Check your inbox (and the Spam folder).
+                    </p>
+                  )}
+                </div>
+                {bounced && (
+                  <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-[13px]">
+                    <div className="flex items-center gap-2 font-semibold text-destructive">
+                      <MailX className="h-4 w-4" />This email address doesn't seem to exist
+                    </div>
+                    <p className="mt-1 text-muted-foreground">
+                      We couldn't deliver the code to <strong className="text-foreground">{verifying?.email}</strong>: its
+                      mail server says there is no such inbox. Check the address for typos and try again.
+                    </p>
+                    <Button type="button" size="sm" variant="outline" className="mt-2.5"
+                      onClick={() => switchMode(verifying?.fromSignup ? "signup" : "login")}>
+                      Use a different email
+                    </Button>
+                  </div>
+                )}
+                <Button size="lg" className="primary group mt-1 w-full" disabled={pending || bounced || code.length !== 6}>
+                  {pending ? "Please wait…" : "Verify and continue"}
+                  {!pending && <ArrowRight className="transition-transform group-hover:translate-x-0.5" />}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" disabled={secondsLeft > 0 || resend.isPending || bounced}
+                  onClick={() => resend.mutate()}>
+                  <RotateCw />{secondsLeft > 0 ? `Send a new code (in ${secondsLeft}s)` : "Send a new code"}
+                </Button>
+              </form>
+              ) : (
               <form className="flex flex-col gap-4" onSubmit={onSubmit} noValidate>
                 {mode === "signup" && (
                   <div className="grid gap-2">
@@ -204,13 +323,14 @@ export default function AuthScreen() {
           </Card>
           </div>
           <p className="text-center text-xs text-muted-foreground">
-            {mode === "login" ? "New to RepoLens? " : mode === "signup" ? "Already have an account? " : "Remembered your password? "}
+            {{ login: "New to RepoLens? ", signup: "Already have an account? ", forgot: "Remembered your password? ",
+               verify: "Used the wrong email? " }[mode]}
             <button
               type="button"
               className="font-medium text-accent-foreground hover:underline"
-              onClick={() => switchMode(mode === "login" ? "signup" : "login")}
+              onClick={() => switchMode(mode === "login" ? "signup" : mode === "verify" && verifying?.fromSignup ? "signup" : "login")}
             >
-              {mode === "login" ? "Create an account" : "Sign in"}
+              {mode === "login" ? "Create an account" : mode === "verify" ? "Go back" : "Sign in"}
             </button>
           </p>
         </div>

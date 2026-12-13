@@ -65,6 +65,18 @@ class Settings(BaseSettings):
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
+    # Optional Brevo API key (xkeysib-...): lets the sign-up page say "this address doesn't exist"
+    # when the code email bounces. Not the SMTP key.
+    brevo_api_key: str = ""
+    unverified_account_hours: int = 24   # never-verified sign-ups are deleted after this
+
+    # --- hosting ---
+    # Running generated tests executes uploaded code. On a public server (anyone can sign up and
+    # import any repository) turn it off: CODE_EXECUTION_ENABLED=false.
+    code_execution_enabled: bool = True
+    # The built frontend (npm run build). When this folder exists, the backend serves the website
+    # too, so the whole app runs as one server on one port (how the Docker image works).
+    frontend_dist: Path = BACKEND_DIR.parent / "frontend" / "dist"
 
 
 settings = Settings()
