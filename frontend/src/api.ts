@@ -215,6 +215,7 @@ export interface Health {
   embeddings: string;
   email_domains?: string[]; // providers allowed at sign-up ([] = any)
   code_execution?: boolean; // false on a public demo server: tests are generated, never run
+  local_databases?: boolean; // false on a public demo server: no SQLite files or private hosts
 }
 
 const json = (method: string, body: unknown): RequestInit => ({

@@ -180,7 +180,8 @@ if "pytest" not in sys.modules:  # tests call users.delete_unverified() themselv
 def health():
     return {"status": "ok", "llm_configured": chat_configured(), **active_models(),
             "email_domains": settings.allowed_email_domains,  # for the sign-up form's hint
-            "code_execution": settings.code_execution_enabled}
+            "code_execution": settings.code_execution_enabled,
+            "local_databases": settings.local_databases_enabled}
 
 
 # ---------------------------------------------------------------- accounts (CRUD)

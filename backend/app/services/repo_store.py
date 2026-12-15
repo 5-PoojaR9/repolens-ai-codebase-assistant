@@ -205,6 +205,7 @@ class RepoStore:
     def iter_source_files(self, repo_id: str) -> Iterator[tuple[str, Path]]:
         """Yield (relative posix path, absolute path) for indexable text files."""
         root = self.source_dir(repo_id)
+        real_root = root.resolve()
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(
                 d for d in dirnames if d not in IGNORED_DIRS and not d.endswith(".egg-info")
@@ -217,12 +218,14 @@ class RepoStore:
                 if detect_language(rel) is None:
                     continue
                 try:
+                    if links_outside(full, real_root):
+                        continue
                     if full.stat().st_size > settings.max_file_bytes:
                         continue
                     with open(full, "rb") as fh:
                         if b"\x00" in fh.read(8192):
                             continue
-                except OSError:
+                except (OSError, RuntimeError):  # unreadable, or a symlink loop
                     continue
                 yield rel, full
 
@@ -241,6 +244,11 @@ class RepoStore:
 
     def file_tree(self, repo_id: str) -> list[str]:
         return [rel for rel, _ in self.iter_source_files(repo_id)]
+
+
+def links_outside(path: Path, real_root: Path) -> bool:
+    """A cloned repository can contain a symlink to any file on this computer: never read those."""
+    return path.is_symlink() and not path.resolve().is_relative_to(real_root)
 
 
 def _retry_locked(fn, attempts: int = 50):

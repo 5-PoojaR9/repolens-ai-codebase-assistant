@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Database, Loader2, Plug, RefreshCw, Unplug } from "lucide-react";
 import { api, DbDialect, Schema } from "../api";
-import { keys, useDatabase } from "../queries";
+import { keys, useDatabase, useHealth } from "../queries";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -21,14 +21,15 @@ export default function DatabaseCard({ repoId, schema, onRefresh, refreshing }: 
 }) {
   const qc = useQueryClient();
   const info = useDatabase(repoId);
+  const localAllowed = useHealth().data?.local_databases !== false;
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ dialect: "mysql" as DbDialect, host: "localhost", port: "3306", database: "", username: "", password: "" });
 
   // Prefill from the saved connection, or from what the project's own settings use.
   useEffect(() => {
     const c = info.data?.config ?? info.data?.suggestion;
-    if (c) setForm((f) => ({ ...f, dialect: c.dialect, host: c.host || "localhost", port: c.port ? String(c.port) : "", database: c.database, username: c.username }));
-  }, [info.data]);
+    if (c && (localAllowed || c.dialect !== "sqlite")) setForm((f) => ({ ...f, dialect: c.dialect, host: c.host || "localhost", port: c.port ? String(c.port) : "", database: c.database, username: c.username }));
+  }, [info.data, localAllowed]);
 
   const onSchema = (s: Schema) => {
     qc.setQueryData(keys.schema(repoId), s);
@@ -109,7 +110,7 @@ export default function DatabaseCard({ repoId, schema, onRefresh, refreshing }: 
                 className="h-8 rounded-md border border-input bg-background px-2 text-[13px]">
                 <option value="mysql">MySQL / MariaDB</option>
                 <option value="postgres">PostgreSQL</option>
-                <option value="sqlite">SQLite file</option>
+                {localAllowed && <option value="sqlite">SQLite file</option>}
               </select>
             </div>
             <div className="grid gap-1">
@@ -142,6 +143,12 @@ export default function DatabaseCard({ repoId, schema, onRefresh, refreshing }: 
               </>
             )}
           </div>
+          {!localAllowed && (
+            <p className="text-[11px] text-muted-foreground">
+              This public demo connects only to databases on the public internet. Run RepoLens on your own
+              computer to use a local database or a SQLite file.
+            </p>
+          )}
           <p className="text-[11px] text-muted-foreground">
             Saved for this repository with the password encrypted. RepoLens only reads: queries that would change data are refused.
           </p>

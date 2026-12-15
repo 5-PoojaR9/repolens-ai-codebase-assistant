@@ -42,6 +42,7 @@ COPY --from=web /web/dist frontend/dist
 ENV DATA_DIR=/data \
     FRONTEND_DIST=/app/frontend/dist \
     CODE_EXECUTION_ENABLED=false \
+    LOCAL_DATABASES_ENABLED=false \
     PORT=7860
 RUN mkdir -p /data && chown -R app:app /data /app
 USER app

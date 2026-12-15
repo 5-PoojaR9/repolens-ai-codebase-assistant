@@ -17,7 +17,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from app.services.repo_store import IGNORED_DIRS, RepoStore, now_iso
+from app.services.repo_store import IGNORED_DIRS, RepoStore, now_iso, links_outside
 
 log = logging.getLogger(__name__)
 
@@ -90,13 +90,18 @@ def _secret_candidate_files(store: RepoStore, repo_id: str):
         seen.add(rel)
         yield rel, full
     root = store.source_dir(repo_id)
+    real_root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS - {".env"}]
         for name in filenames:
             if SECRET_FILE_RE.match(name):
                 full = Path(dirpath) / name
                 rel = full.relative_to(root).as_posix()
-                if rel not in seen and full.stat().st_size < 200_000:
+                try:
+                    readable = not links_outside(full, real_root) and full.stat().st_size < 200_000
+                except (OSError, RuntimeError):  # broken symlink or a symlink loop
+                    continue
+                if rel not in seen and readable:
                     yield rel, full
 
 

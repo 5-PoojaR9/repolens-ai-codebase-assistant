@@ -74,6 +74,10 @@ class Settings(BaseSettings):
     # Running generated tests executes uploaded code. On a public server (anyone can sign up and
     # import any repository) turn it off: CODE_EXECUTION_ENABLED=false.
     code_execution_enabled: bool = True
+    # The Schema tab can open SQLite files and databases on this computer / its network. On a
+    # public server that would let any visitor open the app's own data/app.db, so turn it off:
+    # LOCAL_DATABASES_ENABLED=false allows only MySQL/PostgreSQL servers on the public internet.
+    local_databases_enabled: bool = True
     # The built frontend (npm run build). When this folder exists, the backend serves the website
     # too, so the whole app runs as one server on one port (how the Docker image works).
     frontend_dist: Path = BACKEND_DIR.parent / "frontend" / "dist"

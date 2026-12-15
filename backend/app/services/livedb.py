@@ -11,15 +11,19 @@ Safety, because this touches the user's real data:
   * At most MAX_ROWS rows are returned, with a statement time limit and connect timeout.
   * The password is stored encrypted (Fernet, key in data/db_secret.key) and never returned
     by the API.
+  * On a public server (LOCAL_DATABASES_ENABLED=false) SQLite files and hosts on the server's own
+    machine or private network are refused. Checked on every connection, not only when saving.
 """
 from __future__ import annotations
 
 import base64
 import datetime as dt
 import decimal
+import ipaddress
 import json
 import logging
 import re
+import socket
 import threading
 import time
 import uuid
@@ -30,6 +34,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
+from app.config import settings
 from app.services.repo_store import RepoStore, now_iso
 
 log = logging.getLogger(__name__)
@@ -155,6 +160,21 @@ def _json_value(v):
 
 
 # ---------------------------------------------------------------- manager
+def public_address(host: str) -> str:
+    """The IPv4 address of a host on the public internet; DbError for this machine or a private
+    network. The caller connects to the returned address, not the name, so the name cannot be
+    pointed at a private address between this check and the connection (DNS rebinding)."""
+    try:
+        found = {i[4][0] for i in socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)}
+    except (OSError, UnicodeError) as e:
+        raise DbError("Could not connect: the host name was not found.") from e
+    if not found or any(not ipaddress.ip_address(a).is_global or ipaddress.ip_address(a).is_multicast
+                        for a in found):
+        raise DbError("This public server can only connect to databases on the public internet. "
+                      "Run RepoLens on your own computer to connect to a local database.")
+    return sorted(found)[0]
+
+
 class LiveDbManager:
     def __init__(self, store: RepoStore, data_dir: Path):
         self.store = store
@@ -213,16 +233,26 @@ class LiveDbManager:
         from sqlalchemy.pool import NullPool
 
         driver = DIALECTS[cfg.dialect][0]
+        host, pinned = cfg.host or "localhost", {}
+        if not settings.local_databases_enabled:
+            if cfg.dialect == "sqlite":
+                raise DbError("SQLite files can't be opened on this public server. "
+                              "Run RepoLens on your own computer to use them.")
+            address = public_address(host)
+            if cfg.dialect == "postgres":
+                pinned = {"hostaddr": address}  # keeps the name too: hosted databases need it for TLS
+            else:
+                host = address
         if cfg.dialect == "sqlite":
             path = Path(cfg.database).expanduser()
             if not path.is_file():
                 raise DbError(f"SQLite file not found: {cfg.database}")
             return create_engine(f"sqlite:///{path.as_posix()}", poolclass=NullPool)
         url = URL.create(driver, username=cfg.username or None, password=cfg.password or None,
-                         host=cfg.host or "localhost", port=cfg.port or DIALECTS[cfg.dialect][2],
+                         host=host, port=cfg.port or DIALECTS[cfg.dialect][2],
                          database=cfg.database)
         args = ({"connect_timeout": 5, "read_timeout": TIMEOUT_S + 5} if cfg.dialect == "mysql"
-                else {"connect_timeout": 5})
+                else {"connect_timeout": 5, **pinned})
         return create_engine(url, poolclass=NullPool, connect_args=args)
 
     def _connect(self, cfg: DbConfig):

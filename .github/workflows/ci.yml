@@ -66,6 +66,9 @@ jobs:
             sleep 2
           done
           curl -sf http://localhost:7860/api/health | grep -q '"status":"ok"'
+          # the public-server protections must be on in the image
+          curl -sf http://localhost:7860/api/health | grep -q '"code_execution":false'
+          curl -sf http://localhost:7860/api/health | grep -q '"local_databases":false'
           curl -sf http://localhost:7860/ | grep -q '<div id="root">'
           curl -sf http://localhost:7860/login | grep -q '<div id="root">'
       - if: failure()

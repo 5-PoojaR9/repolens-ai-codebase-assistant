@@ -213,6 +213,9 @@ Open http://localhost:7860. Every setting from `backend/.env` can be passed with
 In the image, running generated tests is **off** (`CODE_EXECUTION_ENABLED=false`): on a public
 server anyone could import a repository, and running its code would run a stranger's code on
 your server. Tests are still generated; Tests mode says they aren't run there.
+Opening **local databases is off** too (`LOCAL_DATABASES_ENABLED=false`): otherwise any visitor could
+use the Schema tab to open the server's own `app.db`, or reach its private network. Only MySQL and
+PostgreSQL servers on the public internet can be connected there.
 
 ## CI/CD and the live demo
 
