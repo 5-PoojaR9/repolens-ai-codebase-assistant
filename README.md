@@ -232,7 +232,8 @@ One-time setup:
 1. Sign up at https://render.com with GitHub, then **New > Web Service**, pick this repository.
    Language **Docker**, branch `main`, instance type **Free**.
 2. **Environment variables**: `GROQ_API_KEY`, `GEMINI_API_KEY`, `EMBED_PROVIDER=gemini`, the
-   `SMTP_...` lines, `BREVO_API_KEY` (optional), and `APP_URL` = the service's
+   `SMTP_...` lines (with `SMTP_PORT=2525`: Render's free plan blocks 25, 465 and 587),
+   `BREVO_API_KEY` (optional), and `APP_URL` = the service's
    `https://<name>.onrender.com` address (used in password-reset links).
 3. **Settings > Build & Deploy**: Auto-Deploy **Off** (GitHub decides when to deploy), and copy
    the **Deploy Hook** URL.
