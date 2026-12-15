@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Bright, airy light themes with ONE accent colour each (no two-colour gradients). Picked in the
+/* Four themes with ONE accent colour each, every one in light and dark (`dark` class on <html>) (no two-colour gradients). Picked in the
    app (palette button) and saved in the browser. HSL triples for the shadcn tokens; RGB channels
    for --brand-* (the accent scale, 100 = palest ... 900 = deepest). */
 @layer base {
@@ -79,6 +79,39 @@
     color-scheme: light;
   }
 
+  /* Dark mode: the same accents on deep, slightly tinted greys. --hue tints them per theme. */
+  .dark { --hue: 252; }
+  .dark[data-theme="blue"] { --hue: 220; }
+  .dark[data-theme="rose"] { --hue: 345; }
+  .dark[data-theme="emerald"] { --hue: 160; }
+  .dark[data-theme] {
+    --background: var(--hue) 20% 7%;
+    --foreground: var(--hue) 20% 93%;
+    --card: var(--hue) 17% 11%;
+    --card-foreground: var(--foreground);
+    --popover: var(--hue) 17% 13%;
+    --popover-foreground: var(--foreground);
+    --secondary: var(--hue) 15% 16%;
+    --secondary-foreground: var(--foreground);
+    --muted: var(--hue) 15% 16%;
+    --muted-foreground: var(--hue) 10% 66%;
+    --accent: var(--hue) 35% 20%;
+    --accent-foreground: var(--hue) 90% 80%;
+    --primary: var(--hue) 85% 72%;
+    --primary-foreground: var(--hue) 40% 10%;
+    --ring: var(--hue) 85% 72%;
+    --border: var(--hue) 14% 20%;
+    --input: var(--hue) 14% 26%;
+    --destructive: 0 85% 68%;
+    --destructive-foreground: 0 60% 10%;
+    --success: 152 55% 55%;
+    --success-foreground: 152 60% 8%;
+    --warning: 38 92% 60%;
+    --warning-foreground: 38 60% 10%;
+    --code: var(--hue) 18% 9%;
+    color-scheme: dark;
+  }
+
   * {
     @apply border-border;
   }
@@ -88,6 +121,9 @@
   }
   html, body, #root {
     height: 100%;
+  }
+  html {
+    @apply bg-background;
   }
   body {
     @apply bg-background text-foreground antialiased;
@@ -105,6 +141,9 @@
   ::selection {
     background: rgb(var(--brand-200));
     color: hsl(var(--foreground));
+  }
+  .dark ::selection {
+    background: rgb(var(--brand-600) / 0.55);
   }
 }
 
@@ -125,7 +164,7 @@
   /* See-through frosted panels. */
   .glass {
     @apply backdrop-blur-xl;
-    background-color: rgb(255 255 255 / 0.66);
+    background-color: hsl(var(--card) / 0.66);
     border: 1px solid hsl(var(--foreground) / 0.07);
     box-shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 16px 40px -22px rgb(var(--brand-900) / 0.25);
   }
@@ -139,13 +178,13 @@
     box-shadow: 0 6px 16px -6px rgb(var(--brand-600) / 0.5);
   }
   .auth-page .auth-card {
-    background: rgb(255 255 255 / 0.78);
+    background: hsl(var(--card) / 0.78);
     @apply backdrop-blur-xl;
     border-color: hsl(var(--foreground) / 0.08);
     box-shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 30px 70px -30px rgb(var(--brand-900) / 0.35);
   }
   input:not([type="checkbox"]):not([type="file"]), textarea, select {
-    background-color: rgb(255 255 255 / 0.85);
+    background-color: hsl(var(--card) / 0.85);
     border-color: hsl(var(--input));
     transition: border-color 0.15s, box-shadow 0.15s;
   }
@@ -170,7 +209,7 @@
   }
   [role="tab"][data-state="active"],
   .view-tabs a.active {
-    background-color: #fff;
+    background-color: hsl(var(--card));
     color: rgb(var(--brand-700));
     box-shadow: 0 1px 3px rgb(16 24 40 / 0.10), inset 0 0 0 1px rgb(var(--brand-500) / 0.18);
   }
@@ -276,3 +315,66 @@ input[aria-invalid="true"]:focus-visible, textarea[aria-invalid="true"]:focus-vi
   border-color: hsl(var(--destructive)) !important; /* beats the general input border rule */
   box-shadow: 0 0 0 3px hsl(var(--destructive) / 0.12);
 }
+
+/* Light <-> dark: a gentle fade of the whole page (started in ModeToggle.tsx). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.45s;
+  animation-timing-function: ease-in-out;
+}
+
+/* ---------------------------------------------------------------- dark mode details
+   The deep accent shades (600/700) are for buttons and light backgrounds. As TEXT on a dark
+   background they are too dim, so accent text uses the paler shades there. */
+.dark .text-brand-600, .dark .text-brand-700, .dark .hover\:text-brand-600:hover,
+.dark .group:hover .group-hover\:text-brand-600, .dark .text-gradient {
+  color: rgb(var(--brand-400));
+}
+.dark .citation,
+.dark [role="tab"][data-state="active"],
+.dark .view-tabs a.active {
+  color: rgb(var(--brand-300));
+}
+.dark [role="tab"][data-state="active"],
+.dark .view-tabs a.active {
+  background-color: hsl(var(--secondary));
+}
+.dark .citation {
+  background-color: rgb(var(--brand-500) / 0.16);
+}
+.dark .edge-light::before {
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.1), transparent);
+}
+.dark .glass, .dark .auth-page .auth-card, .dark .input-row:focus-within {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 20px 45px -25px rgb(0 0 0 / 0.8);
+}
+.dark .code-line.hit {
+  background: rgb(var(--brand-500) / 0.2);
+}
+.dark .answer {
+  --tw-prose-links: rgb(var(--brand-300));
+  --tw-prose-counters: rgb(var(--brand-400));
+  --tw-prose-quotes: hsl(var(--foreground) / 0.86);
+  --tw-prose-quote-borders: hsl(var(--border));
+  --tw-prose-bold: hsl(var(--foreground));
+  --tw-prose-hr: hsl(var(--border));
+  --tw-prose-th-borders: hsl(var(--input));
+  --tw-prose-td-borders: hsl(var(--border));
+}
+
+/* Code colours in dark mode: highlight.js "GitHub Dark" (the light ones are imported in main.tsx). */
+.dark .hljs { color: #c9d1d9; }
+.dark .hljs-doctag, .dark .hljs-keyword, .dark .hljs-meta .hljs-keyword, .dark .hljs-template-tag, .dark .hljs-template-variable, .dark .hljs-type, .dark .hljs-variable.language_ { color: #ff7b72; }
+.dark .hljs-title, .dark .hljs-title.class_, .dark .hljs-title.class_.inherited__, .dark .hljs-title.function_ { color: #d2a8ff; }
+.dark .hljs-attr, .dark .hljs-attribute, .dark .hljs-literal, .dark .hljs-meta, .dark .hljs-number, .dark .hljs-operator, .dark .hljs-variable, .dark .hljs-selector-attr, .dark .hljs-selector-class, .dark .hljs-selector-id { color: #79c0ff; }
+.dark .hljs-regexp, .dark .hljs-string, .dark .hljs-meta .hljs-string { color: #a5d6ff; }
+.dark .hljs-built_in, .dark .hljs-symbol { color: #ffa657; }
+.dark .hljs-comment, .dark .hljs-code, .dark .hljs-formula { color: #8b949e; }
+.dark .hljs-name, .dark .hljs-quote, .dark .hljs-selector-tag, .dark .hljs-selector-pseudo { color: #7ee787; }
+.dark .hljs-subst { color: #c9d1d9; }
+.dark .hljs-section { color: #1f6feb; font-weight: bold; }
+.dark .hljs-bullet { color: #f2cc60; }
+.dark .hljs-emphasis { color: #c9d1d9; font-style: italic; }
+.dark .hljs-strong { color: #c9d1d9; font-weight: bold; }
+.dark .hljs-addition { color: #aff5b4; background-color: #033a16; }
+.dark .hljs-deletion { color: #ffdcd7; background-color: #67060c; }

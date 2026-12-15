@@ -8,6 +8,7 @@ import { markSignedIn } from "../session";
 import { emailTypoSuggestion } from "../lib/emailTypos";
 import { checkEmail, checkName, checkNewPassword, checkRequiredPassword, useValidation } from "../lib/validation";
 import { Logo } from "./brand";
+import ModeToggle from "./ModeToggle";
 import ThemePicker from "./ThemePicker";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
@@ -164,34 +165,35 @@ export default function AuthScreen() {
   const pending = mode === "forgot" ? forgot.isPending : mode === "verify" ? verify.isPending : submit.isPending;
 
   return (
-    <div className="auth-page brand-backdrop grid min-h-full lg:grid-cols-[1.1fr_1fr]">
+    // The content grows with the screen, so there is no empty strip in the middle or at the sides.
+    <div className="auth-page brand-backdrop relative grid min-h-full lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-x-12 lg:px-10 xl:grid-cols-[minmax(0,1fr)_420px] xl:gap-x-16 xl:px-16 min-[1440px]:grid-cols-[minmax(0,1fr)_480px] min-[1440px]:gap-x-20 min-[1800px]:grid-cols-[minmax(0,1fr)_540px] min-[1800px]:gap-x-24 min-[1800px]:px-24">
       {/* Brand panel */}
-      <section className="relative hidden overflow-hidden lg:flex lg:flex-col lg:justify-between lg:p-12">
+      <section className="relative hidden lg:flex lg:flex-col lg:justify-between lg:gap-6 lg:py-10 lg:[@media(max-height:760px)]:gap-4 lg:[@media(max-height:760px)]:py-6">
 
         <Logo className="relative" />
 
-        <div className="relative max-w-xl space-y-8">
-          <h1 className="text-[46px] font-medium leading-[1.08] tracking-tight">
+        <div className="relative space-y-6 min-[1800px]:space-y-10 [@media(max-height:760px)]:space-y-5">
+          <h1 className="text-[clamp(40px,4.1vw,84px)] font-medium leading-[1.08] tracking-tight">
             <span className="text-foreground/95">Understand any codebase</span>
             <br />
             <span className="text-gradient italic">in minutes, not weeks.</span>
           </h1>
-          <p className="max-w-md text-base leading-relaxed text-muted-foreground">
+          <p className="max-w-[60ch] text-base [text-wrap:balance] leading-relaxed text-muted-foreground min-[1440px]:text-lg min-[1800px]:text-xl">
             Connect a repository and get answers you can trust: code review, documentation, tests and
             SQL, every one of them grounded in your source code.
           </p>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 min-[1440px]:gap-4">
             {FEATURES.map(({ icon: Icon, title, text }) => (
-              <div key={title} className="glass edge-light rounded-xl p-4">
+              <div key={title} className="glass edge-light rounded-xl p-4 min-[1800px]:p-6">
                 <Icon className="mb-2.5 h-5 w-5 text-brand-600" />
-                <div className="text-sm font-semibold">{title}</div>
-                <div className="mt-1 text-xs leading-relaxed text-muted-foreground">{text}</div>
+                <div className="text-sm font-semibold min-[1440px]:text-base">{title}</div>
+                <div className="mt-1 text-xs leading-relaxed text-muted-foreground min-[1440px]:text-sm">{text}</div>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="relative flex items-center gap-5 text-xs text-muted-foreground">
+        <div className="relative flex items-center gap-5 text-xs text-muted-foreground min-[1440px]:text-sm">
           <span className="inline-flex items-center gap-1.5"><Lock className="h-3.5 w-3.5" />Private by default</span>
           <span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5" />Industry-standard password hashing</span>
           <span className="inline-flex items-center gap-1.5"><FileText className="h-3.5 w-3.5" />Works with any language</span>
@@ -199,9 +201,9 @@ export default function AuthScreen() {
       </section>
 
       {/* Form */}
-      <section className="relative flex items-center justify-center px-4 py-10 sm:px-8">
-        <ThemePicker className="absolute right-5 top-5" />
-        <div className="w-full max-w-[400px] space-y-6">
+      <section className="flex items-center justify-center px-4 py-10 sm:px-8 lg:px-0 lg:[@media(max-height:760px)]:py-6">
+        <div className="absolute right-5 top-5 z-10 flex items-center gap-1"><ModeToggle /><ThemePicker /></div>
+        <div className="w-full max-w-[400px] space-y-6 lg:max-w-none">
           <Logo className="lg:hidden" />
           <div className="relative">
           {/* glow behind the card */}
@@ -240,7 +242,7 @@ export default function AuthScreen() {
                     </p>
                   )}
                   {delivery === "delivered" && (
-                    <p className="flex items-center gap-1.5 text-xs text-emerald-600">
+                    <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
                       <CircleCheck className="h-3.5 w-3.5" />Delivered. Check your inbox (and the Spam folder).
                     </p>
                   )}

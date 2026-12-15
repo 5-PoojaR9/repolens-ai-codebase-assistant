@@ -14,6 +14,12 @@
       try {
         var t = localStorage.getItem("repolens.theme");
         document.documentElement.dataset.theme = ["violet", "blue", "rose", "emerald"].indexOf(t) >= 0 ? t : "violet";
+        // Light or dark: the saved choice, otherwise what the device is set to.
+        var m = localStorage.getItem("repolens.mode");
+        if (m ? m === "dark" : matchMedia("(prefers-color-scheme: dark)").matches) {
+          document.documentElement.classList.add("dark");
+          document.querySelector('meta[name="theme-color"]').setAttribute("content", "#0f0e16");
+        }
       } catch (e) {}
     </script>
   </head>

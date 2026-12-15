@@ -7,6 +7,7 @@ import { keys, useRefresh } from "../queries";
 import { repoPath } from "../routes";
 import { LangDot, Logo, mainLanguage, RepoAvatar, UserAvatar } from "./brand";
 import ImportRepo from "./ImportRepo";
+import ModeToggle from "./ModeToggle";
 import ThemePicker from "./ThemePicker";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -45,6 +46,7 @@ export default function Home({ user, repos, loading, onAccount, onLogout }: {
         <div className="user-strip flex items-center gap-2 rounded-xl border border-fg/[0.06] bg-fg/[0.03] py-1.5 pl-2 pr-1.5">
           <UserAvatar name={user.name} className="h-7 w-7" />
           <span className="user-name hidden max-w-[180px] truncate text-[13px] font-semibold sm:inline" title={user.email}>{user.name}</span>
+          <ModeToggle />
           <ThemePicker />
           <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" onClick={onAccount} title="Account settings" aria-label="Account">
             <Settings />

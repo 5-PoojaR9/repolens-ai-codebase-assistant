@@ -69,7 +69,7 @@ export default function ThemePicker({ className, align = "right", up = false }: 
               )}
               onClick={() => { applyTheme(t.id); setTheme(t.id); }}
             >
-              <span className="h-7 w-7 shrink-0 rounded-lg ring-2 ring-white shadow-sm" style={{ background: t.swatch }} />
+              <span className="h-7 w-7 shrink-0 rounded-lg ring-2 ring-white shadow-sm dark:ring-white/20" style={{ background: t.swatch }} />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium">{t.name}</span>
                 <span className="block text-[11px] text-muted-foreground">{t.note}</span>

@@ -5,6 +5,7 @@ import { api, Repo, User } from "../api";
 import { keys, useChats } from "../queries";
 import { cn } from "../lib/utils";
 import { LangDot, Logo, mainLanguage, RepoAvatar, UserAvatar } from "./brand";
+import ModeToggle from "./ModeToggle";
 import ThemePicker from "./ThemePicker";
 import { Button } from "./ui/button";
 
@@ -43,7 +44,10 @@ export default function Sidebar({ repoId, repo, user, chatId, draftTitle, onOpen
 
   return (
     <aside className="sidebar flex w-[272px] shrink-0 flex-col overflow-hidden border-r border-fg/[0.06]">
-      <Link to="/repos" className="brand flex items-center px-5 pb-3 pt-5"><Logo /></Link>
+      <div className="flex items-center justify-between pb-3 pl-5 pr-3 pt-5">
+        <Link to="/repos" className="brand flex items-center"><Logo /></Link>
+        <ModeToggle />
+      </div>
 
       <div className="px-3">
         <Link

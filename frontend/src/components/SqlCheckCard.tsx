@@ -42,7 +42,7 @@ export default function SqlCheckCard({ checks, repoId }: { checks: SqlCheck[]; r
       {c.errors.length > 0 && (
         <ul className="sql-issues space-y-1">
           {c.errors.map((e, i) => (
-            <li key={i} className="err text-red-600">
+            <li key={i} className="err text-red-600 dark:text-red-400">
               <span className="kind mr-1 rounded bg-destructive/20 px-1.5 py-px text-[11px] font-semibold uppercase">{e.kind}</span>
               {e.message}
               {e.line ? <span className="text-muted-foreground"> (line {e.line}, col {e.col})</span> : null}

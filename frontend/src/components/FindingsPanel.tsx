@@ -18,10 +18,10 @@ const MAX_ROWS = 300;
 const FIND_BUGS_PROMPT = "Find the bugs in this project.";
 
 const SEV_CHIP: Record<Severity, string> = {
-  critical: "data-[on=true]:border-fuchsia-500/40 data-[on=true]:bg-fuchsia-500/10 data-[on=true]:text-fuchsia-700",
-  high: "data-[on=true]:border-rose-500/30 data-[on=true]:bg-rose-500/10 data-[on=true]:text-rose-700",
-  medium: "data-[on=true]:border-amber-500/30 data-[on=true]:bg-amber-500/10 data-[on=true]:text-amber-700",
-  low: "data-[on=true]:border-sky-500/30 data-[on=true]:bg-sky-500/10 data-[on=true]:text-sky-700",
+  critical: "data-[on=true]:border-fuchsia-500/40 data-[on=true]:bg-fuchsia-500/10 data-[on=true]:text-fuchsia-700 dark:data-[on=true]:text-fuchsia-300",
+  high: "data-[on=true]:border-rose-500/30 data-[on=true]:bg-rose-500/10 data-[on=true]:text-rose-700 dark:data-[on=true]:text-rose-300",
+  medium: "data-[on=true]:border-amber-500/30 data-[on=true]:bg-amber-500/10 data-[on=true]:text-amber-700 dark:data-[on=true]:text-amber-300",
+  low: "data-[on=true]:border-sky-500/30 data-[on=true]:bg-sky-500/10 data-[on=true]:text-sky-700 dark:data-[on=true]:text-sky-300",
 };
 const SEV_DOT: Record<Severity, string> = {
   critical: "bg-fuchsia-500",

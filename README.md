@@ -74,6 +74,7 @@ contain 98% of the expected facts, and every citation points at a real file and 
   there is one, the closest real name. This is a plain search, not another AI, and it stays quiet when it
   can't be sure (library names, inherited methods, code blocks): no false alarms on 1,630 real names from
   four test repositories.
+* **Light and dark mode** for all four colour themes, remembered in the browser.
 * **Tests that are actually run.** In Tests mode the agent writes a pytest file, runs it with
   coverage through a `run_tests` tool, reads the failures, and decides for each one whether
   the *test* is wrong (it fixes it and runs again, up to 3 times) or the *code* is wrong (it
