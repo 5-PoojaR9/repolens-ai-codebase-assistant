@@ -387,7 +387,10 @@ def delete_account(req: DeleteAccountRequest, response: Response, user: dict = D
         raise _auth_error(e) from e
     for meta in store.list():
         if meta.get("owner_id") == user["id"]:
-            _delete_repo_data(meta["id"])
+            try:
+                _delete_repo_data(meta["id"])
+            except Exception:  # the account is already gone: still delete the other repositories
+                log.exception("Deleting repository %s of a deleted account failed", meta["id"])
     chats.delete_user(user["id"])
     response.delete_cookie(SESSION_COOKIE, path="/")
 
@@ -675,7 +678,11 @@ def retry_repo(repo_id: str, user: dict = Depends(current_user)):
 @app.delete("/api/repos/{repo_id}", status_code=204)
 def delete_repo(repo_id: str, user: dict = Depends(current_user)):
     _meta_or_404(repo_id, user)
-    _delete_repo_data(repo_id)
+    try:
+        _delete_repo_data(repo_id)
+    except Exception as e:
+        log.exception("Deleting repository %s failed", repo_id)
+        raise HTTPException(500, "The repository could not be fully deleted. Please try again.") from e
 
 
 @app.get("/api/repos/{repo_id}/tree")

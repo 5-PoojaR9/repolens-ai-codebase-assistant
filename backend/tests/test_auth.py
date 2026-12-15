@@ -497,3 +497,37 @@ def test_password_guessing_is_blocked(env, monkeypatch):
     now = auth.time.time()
     monkeypatch.setattr(auth.time, "time", lambda: now + 15 * 60 + 1)
     assert login(password="new-secret-pass-2") == 200          # the block ends by itself
+
+
+@pytest.mark.parametrize("password", ["aaaaaaaa", "12121212", "password123", "Password123", "12345678", "Qwerty123"])
+def test_easy_passwords_are_refused(env, password):
+    r = client().post("/api/auth/register", json={"name": "A", "email": "a@example.com", "password": password})
+    assert r.status_code == 400 and "too easy to guess" in r.json()["detail"]
+    c = client()
+    signup(c)  # an ordinary password still works, and can't be changed to an easy one
+    r = c.patch("/api/account", json={"current_password": "secret-pass-1", "new_password": password})
+    assert r.status_code == 400 and "too easy to guess" in r.json()["detail"]
+    _, token = main.users.create_reset("abc@example.com")
+    r = client().post("/api/auth/reset-password", json={"token": token, "password": password})
+    assert r.status_code == 400 and "too easy to guess" in r.json()["detail"]
+
+
+def test_failed_repository_delete_is_reported(env, monkeypatch):
+    c = client()
+    user = signup(c)
+    first, second = (env.create(n, "zip", "x.zip", owner_id=user["id"])["id"] for n in "ab")
+    real, broken = main.indexes.chroma.delete_collection, {f"repo_{first}"}
+
+    def delete_collection(name):
+        if name in broken:
+            raise RuntimeError("disk problem")
+        return real(name)
+    monkeypatch.setattr(main.indexes.chroma, "delete_collection", delete_collection)
+
+    r = c.delete(f"/api/repos/{first}")
+    assert r.status_code == 500 and "try again" in r.json()["detail"]
+    assert c.get(f"/api/repos/{first}").status_code == 200        # still listed, so it can be retried
+    assert c.delete(f"/api/repos/{second}").status_code == 204    # never indexed: not an error
+    broken.clear()
+    assert c.delete(f"/api/repos/{first}").status_code == 204
+    assert c.get("/api/repos").json() == []

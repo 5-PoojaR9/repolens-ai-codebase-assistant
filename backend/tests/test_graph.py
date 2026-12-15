@@ -58,9 +58,17 @@ def test_bugs_mode_adds_review_footer_and_saves_findings(repo, monkeypatch):
     saved = []
 
     class Analysis:
+        store = None
+
         def prepare_ai_findings(self, rid, items):
             saved.append(items)
-            return [], [{"title": "old"}], []
+            return [], [{"title": "old"}], [], []
+
+        def save_ai_findings(self, rid, found):
+            return found
+
+        def update_confidence(self, rid, updates):
+            assert not updates
 
     events = list(run_chat(_meta(store, repo_id), [llm.Message("user", "find bugs")],
                            "bugs", store, indexes, provider, analysis=Analysis()))

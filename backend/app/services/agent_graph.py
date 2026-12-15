@@ -14,7 +14,7 @@ Two graphs:
    depending on the task mode:
 
        START -> investigate -> polish -> [sql mode]  check_sql -> deliver -> END
-                                     \-> [bugs mode] deliver -> save_findings -> END
+                                     \-> [bugs mode] check_review -> deliver -> END
                                      \-> [other]     deliver -> END
 
 Events for the UI (tokens, tool calls, answer, ...) are emitted with LangGraph's stream writer
@@ -162,11 +162,12 @@ def run_tool_loop(chat, messages: list[dict], tool_defs: list[dict],
 class ChatState(TypedDict, total=False):
     answer: str
     answered: bool
+    findings: dict | None      # bugs mode: what was saved to Findings, sent after the answer
 
 
 def build_chat_workflow(mode: str, investigate: Callable[[], Iterator[dict]],
                         polish: Callable[[str], str], check_sql: Callable[[dict], Iterator[dict]],
-                        save_findings: Callable[[str], dict | None]):
+                        check_review: Callable[[str], tuple[str, dict | None]]):
     """Compile the per-request workflow. The callables hold the mode-specific logic (agent.py);
     this graph decides which of them run and in what order."""
 
@@ -176,6 +177,8 @@ def build_chat_workflow(mode: str, investigate: Callable[[], Iterator[dict]],
         for event in investigate():
             if event["type"] == "answer":
                 answer = event["content"]   # held back until it has been checked
+            elif mode == "bugs" and event["type"] in ("token", "reset"):
+                continue   # unchecked claims are not shown, not even while they are being written
             else:
                 write(event)
         return {"answer": answer or "", "answered": answer is not None}
@@ -191,14 +194,20 @@ def build_chat_workflow(mode: str, investigate: Callable[[], Iterator[dict]],
         return {"answer": event["content"]}
 
     def deliver_node(state: ChatState) -> ChatState:
-        get_stream_writer()({"type": "answer", "content": state["answer"]})
+        write = get_stream_writer()
+        write({"type": "answer", "content": state["answer"]})
+        if state.get("findings"):
+            write(state["findings"])
         return {}
 
-    def save_findings_node(state: ChatState) -> ChatState:
-        event = save_findings(state["answer"])
-        if event:
-            get_stream_writer()(event)
-        return {}
+    def check_review_node(state: ChatState) -> ChatState:
+        if not state["answer"].strip():
+            return {}
+        write = get_stream_writer()
+        write({"type": "tool_call", "name": "check_review", "args": {}})
+        answer, findings = check_review(state["answer"])
+        write({"type": "tool_result", "name": "check_review", "preview": answer.split("\n\n", 1)[0][:400]})
+        return {"answer": answer, "findings": findings}
 
     def route_answer(state: ChatState) -> str:
         if not state.get("answered"):
@@ -206,23 +215,20 @@ def build_chat_workflow(mode: str, investigate: Callable[[], Iterator[dict]],
         return "polish"
 
     def route_mode(state: ChatState) -> str:
-        return "check_sql" if mode == "sql" else "deliver"
-
-    def route_after_deliver(state: ChatState) -> str:
-        return "save_findings" if mode == "bugs" and state["answer"].strip() else END
+        return {"sql": "check_sql", "bugs": "check_review"}.get(mode, "deliver")
 
     graph = StateGraph(ChatState)
     graph.add_node("investigate", investigate_node)
     graph.add_node("polish", polish_node)
     graph.add_node("check_sql", check_sql_node)
     graph.add_node("deliver", deliver_node)
-    graph.add_node("save_findings", save_findings_node)
+    graph.add_node("check_review", check_review_node)
     graph.add_edge(START, "investigate")
     graph.add_conditional_edges("investigate", route_answer, ["polish", END])
-    graph.add_conditional_edges("polish", route_mode, ["check_sql", "deliver"])
+    graph.add_conditional_edges("polish", route_mode, ["check_sql", "check_review", "deliver"])
     graph.add_edge("check_sql", "deliver")
-    graph.add_conditional_edges("deliver", route_after_deliver, ["save_findings", END])
-    graph.add_edge("save_findings", END)
+    graph.add_edge("check_review", "deliver")
+    graph.add_edge("deliver", END)
     return graph.compile()
 
 

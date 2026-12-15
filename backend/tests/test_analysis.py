@@ -95,8 +95,9 @@ class ExtractingProvider:
             return "Here you go:\n" + _json.dumps(self.items)
         self.verify_requests.append(user)
         claims = _re.split(r"### Claim id=", user)[1:]
-        return _json.dumps([{"id": c.split(" ", 1)[0], "verdict": self.judge(c), "reason": "checked"}
-                            for c in claims])
+        proof = lambda c: next(m[1] for m in _re.finditer(r"^ *\d+ \| *(.{4,})$", c, _re.M))  # a real line
+        return _json.dumps([{"id": c.split(" ", 1)[0], "verdict": self.judge(c), "reason": "checked",
+                             "proof": proof(c)} for c in claims])
 
 
 def test_ai_findings_are_saved_validated_and_deduplicated(repo):
@@ -264,7 +265,7 @@ def test_answer_lists_what_was_really_read(tmp_path, monkeypatch):
 
     events = list(run_chat(meta, [Message("user", "find bugs")], "bugs", store, None,
                            Overclaims(), AnalysisManager(store)))
-    answer = events[0]["content"]
+    answer = events[-1]["content"]
     assert "Reviewed in this answer: `pkg/core.py` (lines 150-250)" in answer  # merged ranges
 
 
@@ -291,17 +292,18 @@ def test_find_bugs_chat_saves_findings(tmp_path, monkeypatch):
         def complete(self, system, user):
             if "Claim id=" in user:  # verification step
                 fid = user.split("Claim id=")[1].split(" ", 1)[0]
-                return f'[{{"id": "{fid}", "verdict": "confirmed", "reason": "a == b on Strings"}}]'
+                return f'[{{"id": "{fid}", "verdict": "confirmed", "reason": "a == b on Strings", "proof": "return a == b;"}}]'
             return ('[{"severity": "high", "category": "bug", "title": "Strings compared with ==", '
                     '"path": "src/Login.java", "start_line": 3, "end_line": 3, '
                     '"description": "Use equals(); == compares references."}]')
 
     manager = AnalysisManager(store)
     events = list(run_chat(meta, [Message("user", "find bugs")], "bugs", store, None, Reviewer(), manager))
-    assert [e["type"] for e in events] == ["answer", "findings_added"]
-    assert events[1]["count"] == 1
-    # the answer states honestly that no file was read (this fake reviewer read nothing)
-    assert "No files were read in full" in events[0]["content"]
+    assert [e["type"] for e in events] == ["tool_call", "tool_result", "answer", "findings_added"]
+    assert events[3]["count"] == 1
+    # the answer says what the check found, and that no file was read (this fake reviewer read nothing)
+    assert "1 found in the code" in events[2]["content"]
+    assert "No files were read in full" in events[2]["content"]
     combined = manager.combined(meta["id"])
     assert combined["findings"][0]["path"] == "src/Login.java"
     # other modes never save findings

@@ -99,7 +99,9 @@ CONTAINER_TYPES = {
     "namespace_definition", "namespace_declaration", "template_declaration",
     "enum_body", "interface_body", "object_body", "class_member_declarations",
     "file_scoped_namespace_declaration", "package_declaration", "type_declaration",
-    "decorated_definition", "statement_block", "template_body",
+    "decorated_definition", "statement_block", "template_body", "companion_object",
+    # C/C++: header guards (#ifndef ... #endif) and extern "C" { } wrap whole files
+    "preproc_ifdef", "preproc_if", "preproc_else", "preproc_elif", "linkage_specification",
 }
 VAR_DECL_TYPES = {"lexical_declaration", "variable_declaration"}
 FUNC_VALUE_TYPES = {"arrow_function", "function_expression", "function", "generator_function"}
@@ -119,18 +121,43 @@ def _get_parser(language: str):
     return _parsers[language]
 
 
+# The node that holds the bare name at the end of a C/C++ declarator.
+DECLARED_NAME_TYPES = {"identifier", "field_identifier", "type_identifier", "qualified_identifier",
+                       "destructor_name", "operator_name", "template_function", "operator_cast"}
+
+
 def _node_name(node) -> str | None:
-    for field in ("name", "type"):
-        child = node.child_by_field_name(field)
-        if child is not None:
-            return child.text.decode("utf-8", "replace")
-    decl = node.child_by_field_name("declarator")  # C/C++: walk declarator chain
-    while decl is not None:
-        if decl.type in ("identifier", "field_identifier", "qualified_identifier",
-                         "destructor_name", "operator_name"):
-            return decl.text.decode("utf-8", "replace")
-        decl = decl.child_by_field_name("declarator")
-    return None
+    """The name a definition node declares. Grammars store it in three different ways."""
+    name = node.child_by_field_name("name")             # most languages label it
+    if name is not None:
+        return _clean_name(name)
+    decl = node.child_by_field_name("declarator")       # C/C++: `int *total(int a)`, the name is
+    while decl is not None:                             # wrapped in pointer/reference/function parts
+        if decl.type in DECLARED_NAME_TYPES:
+            return _clean_name(decl)
+        inner = decl.child_by_field_name("declarator")
+        if inner is None:                               # references and brackets don't label the inside
+            inner = next((c for c in decl.named_children
+                          if c.type in DECLARED_NAME_TYPES or c.type.endswith("declarator")), None)
+        decl = inner
+    for child in node.named_children:                   # Kotlin labels nothing: its first plain name
+        if child.type in ("simple_identifier", "type_identifier"):
+            return _clean_name(child)
+    # Last, because in C/C++ this is the return type ("int"). Rust's `impl Cart` needs it.
+    owner = node.child_by_field_name("type")
+    return _clean_name(owner) if owner is not None and node.child_by_field_name("declarator") is None else None
+
+
+def _clean_name(node) -> str:
+    """`Box<T>::get` -> `Box.get`, so C++ members look like methods in every other language."""
+    text = " ".join(node.text.decode("utf-8", "replace").split())
+    if node.type == "operator_cast":
+        return text.split("(")[0].strip()
+    if "::" in text:
+        head, _, last = text.rpartition("::")
+        head = re.sub(r"<.*>", "", head)
+        text = f"{head}.{last}".replace("::", ".").lstrip(".")
+    return text
 
 
 def _treesitter_defs(source: str, language: str) -> list[Def] | None:
@@ -162,7 +189,7 @@ def _treesitter_defs(source: str, language: str) -> list[Def] | None:
             elif t in FUNC_TYPES:
                 name = prefix + (_node_name(child) or "<anonymous>")
                 start, end = lines(child)
-                defs.append((start, end, name, "method" if prefix else "function"))
+                defs.append((start, end, name, "method" if "." in name else "function"))
             elif t in VAR_DECL_TYPES:
                 # const handler = () => {...}
                 for decl in child.named_children:

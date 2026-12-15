@@ -152,14 +152,16 @@ class AnalysisManager:
         path = self._ai_file(repo_id)
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
 
-    def prepare_ai_findings(self, repo_id: str, candidates: list[dict]) -> tuple[list[dict], list[str], list[dict]]:
-        """Turn extracted issues into findings (not saved yet).
-        Returns (new findings, titles already saved, issues that point at no real file)."""
+    def prepare_ai_findings(self, repo_id: str, candidates: list[dict]) -> tuple[
+            list[dict], list[str], list[dict], list[tuple[str, dict]]]:
+        """Turn extracted issues into findings (not saved yet). Returns (new findings, titles already
+        saved, issues that point at no real file, those saved findings as (title now, finding))."""
         files = set(self.store.file_tree(repo_id))
         known = self.ai_findings(repo_id)
         prepared: list[dict] = []
         duplicates: list[str] = []
         unplaced: list[dict] = []
+        saved: list[tuple[str, dict]] = []
         updates: dict[str, str] = {}
         for c in candidates:
             f = _ai_candidate_to_finding(c, files, self.store, repo_id)
@@ -171,13 +173,25 @@ class AnalysisManager:
             same = next((k for k in known if _same_issue(f, k)), None)
             if same is not None:
                 duplicates.append(f["title"])
+                saved.append((f["title"], same))
                 if same["severity"] != f["severity"]:
                     updates[same["id"]] = f["severity"]  # follow the latest review
             elif not any(_same_issue(f, k) for k in prepared):
                 prepared.append(f)
         if updates:
             self.update_severities(repo_id, updates)
-        return prepared, duplicates, unplaced
+        return prepared, duplicates, unplaced, saved
+
+    def update_confidence(self, repo_id: str, updates: dict[str, tuple[str, str]]) -> None:
+        """Saved findings that were checked again: id -> (confidence, reason)."""
+        if not updates:
+            return
+        with self._lock(repo_id):
+            items = self.ai_findings(repo_id)
+            for f in items:
+                if f["id"] in updates:
+                    f["confidence"], f["verification"] = updates[f["id"]]
+            self._ai_file(repo_id).write_text(json.dumps(items), encoding="utf-8")
 
     def update_severities(self, repo_id: str, updates: dict[str, str]) -> None:
         """Keep saved findings in line with the latest review the user is reading."""

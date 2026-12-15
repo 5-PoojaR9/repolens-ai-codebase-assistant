@@ -9,6 +9,7 @@ from collections import Counter
 from typing import Callable
 
 import chromadb
+from chromadb.errors import NotFoundError
 from rank_bm25 import BM25Okapi
 
 from app.config import settings
@@ -259,9 +260,11 @@ class IndexManager:
         return [c.chunk for c in ranked[:k]]
 
     def delete(self, repo_id: str) -> None:
+        """Remove the repository's search index. A real failure is raised, not hidden: the index
+        holds pieces of the user's code, so it must not stay behind unnoticed."""
         with self._lock:
             self._cache.pop(repo_id, None)
         try:
             self.chroma.delete_collection(self._collection_name(repo_id))
-        except Exception:
+        except NotFoundError:  # never indexed (for example, the import failed)
             pass

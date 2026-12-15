@@ -39,6 +39,15 @@ CODE_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes
 LOGIN_ATTEMPTS = 10             # wrong passwords allowed per email ...
 LOGIN_WINDOW_SECONDS = 15 * 60  # ... every 15 minutes (stops password guessing)
 MIN_PASSWORD = 8
+MIN_DIFFERENT_CHARS = 4         # refuses "aaaaaaaa" and "12121212"
+# Long enough, but among the first ones anybody would guess.
+COMMON_PASSWORDS = frozenset("""
+    password password1 password12 password123 password@123 passw0rd p@ssw0rd p@ssword pass1234 pass@123
+    12345678 123456789 1234567890 87654321 987654321 0123456789 11223344 12344321 123123123 1q2w3e4r 1qaz2wsx
+    qwertyui qwertyuiop qwerty12 qwerty123 asdfghjk asdfghjkl abcdefgh abcd1234 abc12345 abc@1234 a1b2c3d4
+    iloveyou sunshine princess football baseball superman welcome1 welcome123 welcome@123 admin123 admin1234
+    admin@123 test1234 letmein1 letmein123 changeme changeme123 india123 india@123 repolens repolens1 repolens123
+""".split())
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -148,6 +157,8 @@ def _clean_name(name: str) -> str:
 def _check_password(password: str) -> None:
     if len(password or "") < MIN_PASSWORD:
         raise AuthError(f"The password must be at least {MIN_PASSWORD} characters.")
+    if len(set(password.lower())) < MIN_DIFFERENT_CHARS or password.lower() in COMMON_PASSWORDS:
+        raise AuthError("That password is too easy to guess. Try a few random words together.")
 
 
 class UserStore:

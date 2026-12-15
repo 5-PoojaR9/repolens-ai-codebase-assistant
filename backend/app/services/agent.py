@@ -13,6 +13,8 @@ from app.services.agent_graph import build_chat_workflow, stream_workflow
 from app.services.analysis import AnalysisManager, scan_secrets, secrets_for_agent
 from app.services.indexer import IndexManager
 from app.services.llm import LLMProvider, Message, ToolSpec
+from app.services.name_check import mark_unknown_names, unknown_names
+from app.services.review_check import claim_text, code_for_claim, facts_for_claim, mark_review, missed_issues, proof_in_code
 from app.services.repo_store import RepoError, RepoStore
 from app.services.routes import (
     ACCESS_QUESTION, access_overview, find_routes, role_note, routes_for_agent,
@@ -165,6 +167,9 @@ index, type errors), unhandled errors, injection (SQL, command), missing validat
 authorization, path traversal, unsafe deserialization, resource leaks, race conditions, and \
 performance problems in hot paths. Never claim something is missing without having read the code \
 where it would be.
+Quote the line(s) with the problem, copied EXACTLY from the file. If you did not open the file or \
+cannot quote the line, do not report the issue: a short list of real problems is better than a long \
+one with guesses. Sample keys in test files and normal, intended behaviour are not issues.
 Report confirmed issues ordered by severity (Critical/High/Medium/Low), each under its own \
 ### heading (not in a table). For each: location citation, what is wrong, a concrete failure \
 scenario, and a suggested fix as a code block. Only cite line numbers you actually read. Do not \
@@ -423,35 +428,45 @@ def run_chat(
     def polish(answer: str) -> str:
         answer = hoist_fence_citations(strip_leaked_tool_calls(unbracket_citations(answer)))
         answer = resolve_citation_paths(linkify_citations(answer), store.file_tree(meta["id"]))
-        if mode == "bugs" and answer.strip():
-            # State what was really read, so a "thorough review" claim can't mislead.
-            reviewed = tools.reviewed_summary()
-            answer += (
-                f"\n\n---\n*Reviewed in this answer: {reviewed}. Ask \"Find bugs in <file or folder>\" "
-                "to review more of the code.*" if reviewed else
-                "\n\n---\n*No files were read in full for this answer, so this is not a code review. "
-                "Ask \"Find bugs in <file or folder>\" to review specific code.*")
+        if mode in ("ask", "explain", "sql"):  # Find bugs has its own check; Docs and Tests write new files
+            try:
+                answer = mark_unknown_names(answer, unknown_names(answer, store, meta["id"]))
+            except Exception:  # an extra check must never cost the user the answer
+                log.exception("Could not check the names in the answer")
         return answer
+
+    def review_footer() -> str:
+        # State what was really read, so a "thorough review" claim can't mislead.
+        reviewed = tools.reviewed_summary()
+        return (
+            f"\n\n---\n*Reviewed in this answer: {reviewed}. Ask \"Find bugs in <file or folder>\" "
+            "to review more of the code.*" if reviewed else
+            "\n\n---\n*No files were read in full for this answer, so this is not a code review. "
+            "Ask \"Find bugs in <file or folder>\" to review specific code.*")
 
     def check_sql(event: dict) -> Iterator[dict]:
         # Models sometimes skip validate_sql; never show unchecked SQL.
         if schemas is not None:
             yield from _ensure_sql_validated(event, validated, schemas, meta["id"])
 
-    def save_findings(answer: str) -> dict | None:
+    def check_review(answer: str) -> tuple[str, dict | None]:
+        """Find bugs: check every claim before the user sees the answer."""
         if analysis is None:
-            return None
+            return answer + review_footer(), None
         outcome = extract_ai_findings(answer, provider, analysis, meta["id"])
         added = outcome["added"]
+        if outcome["checked"] or outcome["failed"]:
+            answer = mark_review(answer, outcome["checked"], outcome["failed"])
+        answer += review_footer()
         if not (added or outcome["duplicates"] or outcome["rejected"]):
-            return None
-        return {"type": "findings_added", "count": len(added),
+            return answer, None
+        return answer, {"type": "findings_added", "count": len(added),
                 "titles": [f["title"] for f in added][:10],
                 "unconfirmed": sum(f["confidence"] == "unconfirmed" for f in added),
                 "duplicates": outcome["duplicates"][:10],
                 "rejected": outcome["rejected"][:10]}
 
-    workflow = build_chat_workflow(mode, investigate, polish, check_sql, save_findings)
+    workflow = build_chat_workflow(mode, investigate, polish, check_sql, check_review)
     yield from stream_workflow(workflow)
 
 
@@ -478,17 +493,25 @@ Code review:
 
 VERIFY_SYSTEM = ("You are a careful senior engineer double-checking another reviewer's claims "
                  "against the actual source code. Output only JSON.")
-VERIFY_PROMPT = """For each claimed issue below you get the real code it points to. Give one verdict:
+VERIFY_PROMPT = """For each claimed issue below you get what the review says, facts counted by a \
+program (always true), and the real code it is about. Give one verdict:
 - "confirmed": the problem is clearly visible in the code shown.
-- "false": the code shown CONTRADICTS the claim (for example, the thing said to be missing is \
-present, or the described behaviour cannot happen).
-- "unclear": the claim may be true but the code shown is not enough to prove it (for example, a \
+- "false": the code or the facts CONTRADICT the claim (for example, the thing said to be missing is \
+present, the described behaviour cannot happen, the code it describes does not exist, something \
+called unused is used, or a "leaked key" is an obvious sample value in a test), or it describes \
+normal, intended behaviour that harms nobody.
+- "unclear": the claim may be true but what is shown is not enough to prove it (for example, a \
 risk that depends on code elsewhere).
-Return ONLY a JSON array: [{{"id": "<id>", "verdict": "confirmed|false|unclear", "reason": "short reason"}}]
+"... " between lines means code was left out: never conclude that something is missing or unused \
+only because you can't see it. Be sceptical: the reviewer often guesses.
+"proof": for "confirmed", copy ONE line exactly from the code shown that has the problem (for \
+something missing: the line where it should have been). Otherwise "".
+"reason": one short, simple sentence about this code.
+Return ONLY a JSON array: [{{"id": "<id>", "verdict": "confirmed|false|unclear", "proof": "exact line", \
+"reason": "short reason"}}]
 
 {claims}"""
-EXCERPT_LINES = 40          # code shown per claim in long files
-WHOLE_FILE_LINES = 150      # files up to this size are shown in full
+_SECRET_CLAIM = re.compile(r"\b(?:credentials?|secrets?|(?:api|access|private|aws|stripe)\W*keys?|keys?|tokens?|passwords?)\b", re.I)
 VERIFY_BATCH_CHARS = 9000   # keeps each verification request well under the free-tier size limit
 
 
@@ -498,32 +521,34 @@ def _parse_json_array(raw: str) -> list:
     return items if isinstance(items, list) else []
 
 
-def _claim_block(f: dict, store: RepoStore, repo_id: str) -> str:
-    lines = store.read_text(repo_id, f["path"]).splitlines()
-    if len(lines) <= WHOLE_FILE_LINES:  # small file: show all of it, so nothing relevant is cut off
-        lo, hi = 1, len(lines)
-    else:
-        half = (EXCERPT_LINES - (f["end_line"] - f["line"])) // 2
-        lo = max(1, f["line"] - max(half, 8))
-        hi = min(len(lines), max(f["end_line"], lo + EXCERPT_LINES - 1))
-    code = "\n".join(f"{n:>4} | {lines[n - 1]}" for n in range(lo, hi + 1))
+def _claim_block(f: dict, store: RepoStore, repo_id: str, review: str) -> tuple[str, str]:
+    """(the request text for one claim, the code shown in it)"""
+    source = store.read_text(repo_id, f["path"])
+    said = claim_text(f["title"], review)[:1200]
+    about = f"{f['message']}\n{said}"
+    code, whole = code_for_claim(f["path"], source, f["line"], f["end_line"], about)
+    facts = "".join(f"- {x}\n" for x in facts_for_claim(source, about))
+    if f.get("in_tests"):
+        facts += "- This is a test file: keys and passwords in it are normally made-up samples\n"
     return (f"### Claim id={f['id']} [{f['severity']}] {f['message']}\n"
-            f"File {f['path']}, lines {lo}-{hi}:\n```\n{code}\n```")
+            + (f"The review says:\n<<<\n{said}\n>>>\n" if said else "")
+            + (f"Facts:\n{facts}" if facts else "")
+            + f"File {f['path']} ({'the whole file' if whole else 'only the relevant parts'}):\n```\n{code}\n```"), code
 
 
 def verify_ai_findings(findings: list[dict], provider: LLMProvider, store: RepoStore,
-                       repo_id: str) -> tuple[list[dict], list[dict]]:
+                       repo_id: str, review: str = "") -> tuple[list[dict], list[dict]]:
     """Check each finding against the actual code. Returns (kept, rejected):
-    confirmed ones are kept as "verified"; claims the code contradicts (like "X is missing"
-    when X is right there) are rejected; ones the code cannot settle are kept as
-    "unconfirmed" with the reason, so the Findings tab matches what the chat reported."""
-    blocks = [(f, _claim_block(f, store, repo_id)) for f in findings]
+    confirmed ones are kept as "verified", but only if the checker names a line that really is in
+    the code; claims the code contradicts (like "X is missing" when X is right there) are
+    rejected; the rest are kept as "unconfirmed" with the reason."""
+    blocks = [(f, *_claim_block(f, store, repo_id, review)) for f in findings]
     batches, cur, size = [], [], 0
-    for f, block in blocks:
+    for f, block, code in blocks:
         if cur and size + len(block) > VERIFY_BATCH_CHARS:
             batches.append(cur)
             cur, size = [], 0
-        cur.append((f, block))
+        cur.append((f, block, code))
         size += len(block)
     if cur:
         batches.append(cur)
@@ -532,18 +557,21 @@ def verify_ai_findings(findings: list[dict], provider: LLMProvider, store: RepoS
     rejected: list[dict] = []
     for batch in batches:
         try:
-            raw = provider.complete(VERIFY_SYSTEM, VERIFY_PROMPT.format(claims="\n\n".join(b for _, b in batch)))
+            raw = provider.complete(VERIFY_SYSTEM, VERIFY_PROMPT.format(claims="\n\n".join(b for _, b, _ in batch)))
             verdicts = {str(v.get("id")): v for v in _parse_json_array(raw) if isinstance(v, dict)}
         except Exception:
             log.exception("Verification request failed; keeping %d findings as unconfirmed", len(batch))
             verdicts = {}
-        for f, _ in batch:
+        for f, _, code in batch:
             v = verdicts.get(f["id"]) or {}
-            verdict = str(v.get("verdict") or ("confirmed" if v.get("real") is True else
-                                               "false" if v.get("real") is False else "unclear")).lower()
-            reason = str(v.get("reason") or "could not be checked automatically")[:300]
+            verdict = str(v.get("verdict") or "unclear").lower()
+            reason = " ".join(str(v.get("reason") or "could not be checked automatically").split())[:300]
+            if verdict == "confirmed" and not proof_in_code(v.get("proof"), code):
+                verdict, reason = "unclear", "The check could not point to a line of code that proves it."
+            if verdict == "confirmed" and f.get("in_tests") and _SECRET_CLAIM.search(f["title"]):
+                verdict, reason = "unclear", "It is in a test file, where keys are normally made-up samples."
             if verdict == "false":
-                rejected.append({"title": f["title"], "reason": reason})
+                rejected.append({"id": f["id"], "title": f["title"], "reason": reason})
                 log.info("Rejected AI finding %s (%s): %s", f["path"], f["title"], reason)
             else:
                 kept.append({**f, "confidence": "verified" if verdict == "confirmed" else "unconfirmed",
@@ -553,20 +581,37 @@ def verify_ai_findings(findings: list[dict], provider: LLMProvider, store: RepoS
 
 def extract_ai_findings(answer: str, provider: LLMProvider, analysis: AnalysisManager,
                         repo_id: str) -> dict:
-    """Turn a Find-bugs answer into Findings-tab entries: extract -> skip ones already saved
-    -> check against the real code -> save. Returns what happened to every issue, so the chat
-    can explain it. Never raises: the answer is already delivered."""
-    result = {"added": [], "duplicates": [], "rejected": []}
+    """Turn a Find-bugs answer into Findings-tab entries: extract -> check every issue against the
+    real code (also ones saved earlier: the code or the check may have changed) -> save the new
+    ones. "checked" holds the outcome per issue, for mark_review. Never raises."""
+    result = {"added": [], "duplicates": [], "rejected": [], "checked": [], "failed": False}
     try:
         raw = provider.complete(EXTRACT_SYSTEM, EXTRACT_PROMPT.format(review=answer[:12000]))
-        prepared, duplicates, unplaced = analysis.prepare_ai_findings(repo_id, _parse_json_array(raw))
+        items = [i for i in _parse_json_array(raw) if isinstance(i, dict)]
+        missed = missed_issues(answer, [str(i.get("title") or "") for i in items])
+        if missed:  # the list came back incomplete: ask again for just the missing ones
+            raw = provider.complete(EXTRACT_SYSTEM, EXTRACT_PROMPT.format(review=missed[:12000]))
+            listed = {i.get("title") for i in items}
+            items += [i for i in _parse_json_array(raw) if isinstance(i, dict) and i.get("title") not in listed]
+        prepared, duplicates, unplaced, saved = analysis.prepare_ai_findings(repo_id, items)
         result["duplicates"], result["rejected"] = duplicates, unplaced
-        if prepared:
-            kept, rejected = verify_ai_findings(prepared, provider, analysis.store, repo_id)
-            result["added"] = analysis.save_ai_findings(repo_id, kept)
-            result["rejected"] += rejected
+        result["checked"] = [{**u, "state": "unproven"} for u in unplaced]
+        again = {f["id"]: {**f, "title": title} for title, f in saved}  # titled as in this review
+        kept, rejected = verify_ai_findings(prepared + list(again.values()), provider, analysis.store,
+                                            repo_id, answer)
+        result["checked"] += [{"title": f["title"], "reason": f["verification"],
+                               "state": "proven" if f["confidence"] == "verified" else "unproven"} for f in kept]
+        result["checked"] += [{"title": r["title"], "reason": r["reason"], "state": "wrong"} for r in rejected]
+        result["added"] = analysis.save_ai_findings(repo_id, [f for f in kept if f["id"] not in again])
+        result["rejected"] += [{"title": r["title"], "reason": r["reason"]} for r in rejected]
+        # An AI check is not a reason to delete something saved: a saved claim that now looks wrong
+        # stays in Findings, marked unconfirmed with the reason.
+        analysis.update_confidence(repo_id, {
+            **{f["id"]: (f["confidence"], f["verification"]) for f in kept if f["id"] in again},
+            **{r["id"]: ("unconfirmed", f"Looks wrong: {r['reason']}") for r in rejected if r["id"] in again}})
     except Exception:
-        log.exception("Could not extract findings from the review")
+        log.exception("Could not check the review against the code")
+        result["failed"] = True
     return result
 
 

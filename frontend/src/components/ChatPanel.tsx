@@ -77,6 +77,7 @@ function toolLabel(s: Step): string {
     case "scan_secrets": return "Scanning for hard-coded secrets";
     case "run_tests": return `Running tests ${a.test_path ?? ""}`;
     case "get_schema": return `Reading database schema${a.table_filter ? ` (${a.table_filter})` : ""}`;
+    case "check_review": return "Checking every issue against the real code";
     case "validate_sql": return "Validating SQL against the schema";
     default: return `${s.name}(${JSON.stringify(a)})`;
   }

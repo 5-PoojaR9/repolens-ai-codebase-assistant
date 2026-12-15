@@ -18,7 +18,7 @@ GitHub URL / ZIP ──► fetch ──► code-aware chunker ──► local em
 User question ──► LangGraph agent (tool calling) ◄── tools ──────────────────────┘
                      │   search_code · find_symbol · grep · read_file · list_files · ...
                      ▼
-        polish answer ──► mode checks (SQL validation / save Findings)
+        polish answer ──► mode checks (SQL validation / bug report check)
                      ▼
               Grounded answer with clickable file:line citations (streamed over SSE)
 ```
@@ -29,7 +29,7 @@ hybrid search (cross-validated on repositories the model never saw). Answers fro
 contain 98% of the expected facts, and every citation points at a real file and real lines. See
 [Evaluation](#evaluation).
 
-* **Code-aware chunking.** Python is split with `ast`, and 14 other languages with
+* **Code-aware chunking.** Python is split with `ast`, and 13 other languages with
   tree-sitter. Each chunk is a whole function, method or class, with exact line numbers.
   Long definitions are split into overlapping windows.
 * **Hybrid retrieval.** Vector search (ChromaDB) and BM25 keyword search are merged with
@@ -51,20 +51,29 @@ contain 98% of the expected facts, and every citation points at a real file and 
   UI. Two LangGraph state graphs (`backend/app/services/agent_graph.py`) run it:
   - the *tool loop*: `agent -> tools -> agent ... -> answer`, with a `final_answer` node when
     the tool budget is used up or the model keeps producing broken tool calls;
-  - the *chat workflow*: `investigate -> polish -> (SQL mode: check_sql) -> deliver ->
-    (Find bugs mode: save_findings)`.
-  Tokens are sent with LangGraph's stream writer, so answers still appear word by word.
+  - the *chat workflow*: `investigate -> polish -> (SQL mode: check_sql | Find bugs mode:
+    check_review) -> deliver`.
+  Tokens are sent with LangGraph's stream writer, so answers appear word by word (except in Find
+  bugs mode, where nothing is shown until it has been checked).
 * **Answer clean-up (found by the evaluation).** Models often put the citation *inside* the code
   block (`shop/api.py:12-16` as the first line of code), where it can't be clicked, and gpt-oss
   sometimes leaks a raw tool call (`<|channel|>...`) into its answer. Both are fixed before the
   answer is shown. This raised answers that cite the right file from 1/6 to 5/6.
-* **Findings from code reviews, the same for every language.** In *Find bugs* mode the agent
-  picks the most important files, reads them, and calls a `scan_secrets` tool that checks
-  every file (and `.env` and `*.pem` files) for hard-coded keys and passwords. When the answer
-  finishes, every reported bug is **extracted, checked against the actual code** (claims the
-  code contradicts are rejected) and saved to the **Findings** tab, which works for Python,
-  Java, JavaScript and any other language. Findings have a severity, a clickable location,
-  **Explain & fix** and **Dismiss**; duplicates are skipped when you ask again.
+* **Bug reports are checked before you see them, the same for every language.** AI reviewers guess,
+  so in *Find bugs* mode nothing is shown until every reported issue has been compared with the code
+  (`services/review_check.py`). The checker gets the functions the claim is about, plus facts counted by
+  a program ("`uuid` appears on 2 lines"). "Found in the code" needs a line that really exists in the
+  file; claims the code contradicts are removed and listed under the answer with the reason; the rest
+  are marked "Not proven". If the check can't run, the answer says so. A `scan_secrets` tool also
+  checks every file (and `.env` and `*.pem` files) for hard-coded keys. Issues are saved to the
+  **Findings** tab with a severity, a clickable location, that result, **Explain & fix** and
+  **Dismiss**; duplicates are skipped when you ask again. An AI still does the judging,
+  so it can be wrong: it lowers the number of false reports, it doesn't guarantee zero.
+* **Invented names are marked.** In Ask, Explain and SQL answers, every function and file the AI names
+  in its text is looked up in the code (`services/name_check.py`). One that isn't there gets a ⚠️ and, if
+  there is one, the closest real name. This is a plain search, not another AI, and it stays quiet when it
+  can't be sure (library names, inherited methods, code blocks): no false alarms on 1,630 real names from
+  four test repositories.
 * **Tests that are actually run.** In Tests mode the agent writes a pytest file, runs it with
   coverage through a `run_tests` tool, reads the failures, and decides for each one whether
   the *test* is wrong (it fixes it and runs again, up to 3 times) or the *code* is wrong (it
