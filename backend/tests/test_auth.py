@@ -468,3 +468,32 @@ def test_delivery_status_endpoint(env, monkeypatch):
     assert calls[0]["params"]["email"] == "ghost@example.com" and calls[0]["headers"]["api-key"] == "xkeysib-test"
     signup(c, email="real@example.com")                                 # verified: never reported
     assert c.get("/api/auth/delivery-status", params={"email": "real@example.com"}).json() == {"status": "unknown"}
+
+
+def test_password_guessing_is_blocked(env, monkeypatch):
+    from app.services import auth
+    c = client()
+    signup(c)
+    signup(client(), email="other@example.com")
+
+    def login(email="abc@example.com", password="wrong-pass-1"):
+        return client().post("/api/auth/login", json={"email": email, "password": password}).status_code
+
+    assert [login() for _ in range(9)] == [401] * 9
+    assert login(password="secret-pass-1") == 200              # a right password clears the count
+    assert [login() for _ in range(11)] == [401] * 10 + [429]
+    assert login(email=" ABC@example.com ", password="secret-pass-1") == 429  # blocked even when right
+    assert login(email="other@example.com", password="secret-pass-1") == 200  # others not affected
+    assert c.get("/api/account").status_code == 200            # nor the owner's open session
+    assert [login(email="nobody@example.com") for _ in range(11)] == [401] * 10 + [429]
+
+    _, token = main.users.create_reset("abc@example.com")      # the owner can get in by reset link
+    main.users.reset_password(token, "new-secret-pass-2")
+    assert login(password="new-secret-pass-2") == 200
+
+    for _ in range(10):
+        login()
+    assert login(password="new-secret-pass-2") == 429
+    now = auth.time.time()
+    monkeypatch.setattr(auth.time, "time", lambda: now + 15 * 60 + 1)
+    assert login(password="new-secret-pass-2") == 200          # the block ends by itself

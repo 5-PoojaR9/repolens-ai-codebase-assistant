@@ -114,6 +114,11 @@ function Markdown({ text, onCite }: { text: string; onCite: (t: FileTarget) => v
           pre({ children }) {
             return <CodeBlock>{children}</CodeBlock>;
           },
+          // Never load images from an answer: text hidden in an imported repository could make the
+          // AI write an image link that sends parts of the chat to someone else's website.
+          img({ alt }) {
+            return <span className="text-muted-foreground">[image{alt ? `: ${alt}` : ""} not loaded]</span>;
+          },
         }}
       >
         {text}

@@ -8,6 +8,8 @@
   works for 30 seconds and allows 5 wrong tries; only its hash is stored. Changing the email
   makes the account unverified again, and a reset link (which also proves the inbox) verifies it.
   Sign-ups that are never verified (fake or mistyped addresses) are deleted after 24 hours.
+* Ten wrong passwords for one email block sign-in to it for up to 15 minutes. A password-reset
+  link still works and lifts the block, so a stranger guessing can't keep the owner out.
 * A login creates a random session token. The browser keeps it in an httpOnly cookie (page
   scripts cannot read it); the database keeps only its SHA-256 hash, so a leaked database file
   does not give anyone a working session.
@@ -34,6 +36,8 @@ CODE_SECONDS = 30               # a verification code works for 30 seconds
 CODE_ATTEMPTS = 5               # wrong tries allowed per code
 CODE_LIMIT = 5                  # at most 5 codes per account ...
 CODE_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes
+LOGIN_ATTEMPTS = 10             # wrong passwords allowed per email ...
+LOGIN_WINDOW_SECONDS = 15 * 60  # ... every 15 minutes (stops password guessing)
 MIN_PASSWORD = 8
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -152,6 +156,7 @@ class UserStore:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        self._login_tries: dict[str, list[float]] = {}  # email -> times of recent wrong passwords
         with self._lock, self._db:
             self._db.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
@@ -231,11 +236,23 @@ class UserStore:
         return self._public(row) if row else None
 
     def authenticate(self, email: str, password: str) -> dict:
+        email = (email or "").strip().lower()
         with self._lock:
-            row = self._db.execute("SELECT * FROM users WHERE email = ?",
-                                   ((email or "").strip().lower(),)).fetchone()
+            # Counted before the password is checked, so many guesses at once can't slip through,
+            # and for unknown emails too, so the block doesn't reveal who has an account.
+            now = time.time()
+            self._login_tries = {e: t for e, t in self._login_tries.items()
+                                 if t[-1] > now - LOGIN_WINDOW_SECONDS}
+            tries = [t for t in self._login_tries.get(email, []) if t > now - LOGIN_WINDOW_SECONDS]
+            if len(tries) >= LOGIN_ATTEMPTS:
+                raise AuthError("Too many wrong passwords. Wait 15 minutes, or use "
+                                "\"Forgot password\" to sign in now.", 429)
+            self._login_tries[email] = [*tries, now]
+            row = self._db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         if not row or not verify_password(password or "", row["password_hash"]):
             raise AuthError("Wrong email or password.", 401)  # same message: don't reveal which
+        with self._lock:
+            self._login_tries.pop(email, None)
         return self._public(row)
 
     # ---------------------------------------------------------------- email verification
@@ -400,6 +417,8 @@ class UserStore:
                              (hash_password(new_password), time.time(), user_id))
             self._db.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            email = self._db.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()["email"]
+            self._login_tries.pop(email, None)
         return self.get(user_id)
 
     # ---------------------------------------------------------------- update / delete
