@@ -50,7 +50,8 @@ def _sections(text: str) -> list[dict]:
 
 def _plain_title(title: str) -> str:
     title = re.sub(r"[`*_]", "", _norm(title)).lower()
-    title = re.sub(r"^(?:\d+[.)]\s*|(?:critical|high|medium|low)\b\s*[-:–—]\s*)+", "", title)
+    # "3. app/main.py:1 - Missing x" -> "missing x"
+    title = re.sub(r"^(?:\d+[.)]\s*|[\w./-]+\.[a-z]\w{0,5}(?::\d+(?:\s*[-\u2010-\u2015]\s*\d+)?)?\s*[-:\u2013\u2014]\s+|(?:critical|high|medium|low)\b\s*[-:–—]\s*)+", "", title)
     return re.sub(r"[‐-―]", "-", title).strip(" .:-")
 
 
@@ -172,7 +173,26 @@ def proof_in_code(proof: str, code: str) -> bool:
 
 # ------------------------------------------------------------------ the answer the user sees
 _NOT_AN_ISSUE = re.compile(r"^(?:critical|high|medium|low|info)?\W*(?:severity|issues?|findings?|summary|overview|"
-                           r"conclusion|notes?|recommendations?|next steps?|files? reviewed|review)?\W*$", re.I)
+                           r"conclusion|notes?|recommendations?|next steps?|files? reviewed|review)?\W*$"
+                           r"|^(?:what|areas?|parts?|files?|things?)\b.*\bnot\b.*\b(?:check|review|verif|cover|inspect|read)\w*$", re.I)
+# Matters of taste. Find bugs is about things that go wrong.
+_STYLE = re.compile(r"\b(?:missing|no|lacks?|lacking|without|absent)\b.{0,25}(?:__all__|\b(?:docstrings?|type (?:hints?|annotations?))\b)", re.I)
+
+
+def is_style_only(title: str) -> bool:
+    return bool(_STYLE.search(title))
+
+
+
+# "Safe now, but could become a problem if someone changes it" is not a bug.
+_ONLY_IF_CHANGED = re.compile(
+    r"\b(?:safe|fine|harmless|not (?:currently )?(?:vulnerable|exploitable|a (?:bug|problem|vulnerability)))\b"
+    r"(?=.*\b(?:if|when|future|later)\b.*\b(?:chang|modif|alter|edit|extend|refactor|future|later)\w*)", re.I | re.S)
+
+
+def only_if_changed(reason: str) -> bool:
+    return bool(_ONLY_IF_CHANGED.search(reason))
+
 
 _RECAP = re.compile(r"\b(?:summary|conclusion|recommend\w*|next steps|action (?:plan|items)|priorit\w+)\b", re.I)
 

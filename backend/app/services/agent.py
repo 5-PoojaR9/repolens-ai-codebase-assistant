@@ -14,7 +14,11 @@ from app.services.analysis import AnalysisManager, scan_secrets, secrets_for_age
 from app.services.indexer import IndexManager
 from app.services.llm import LLMProvider, Message, ToolSpec
 from app.services.name_check import mark_unknown_names, unknown_names
-from app.services.review_check import claim_text, code_for_claim, facts_for_claim, mark_review, missed_issues, proof_in_code
+from app.services.review_check import (
+    claim_text, code_for_claim, facts_for_claim, is_style_only, mark_review, missed_issues, only_if_changed,
+    proof_in_code,
+)
+from app.services.sql_check import injection_impossible, is_injection_claim
 from app.services.repo_store import RepoError, RepoStore
 from app.services.routes import (
     ACCESS_QUESTION, access_overview, find_routes, role_note, routes_for_agent,
@@ -169,7 +173,8 @@ performance problems in hot paths. Never claim something is missing without havi
 where it would be.
 Quote the line(s) with the problem, copied EXACTLY from the file. If you did not open the file or \
 cannot quote the line, do not report the issue: a short list of real problems is better than a long \
-one with guesses. Sample keys in test files and normal, intended behaviour are not issues.
+one with guesses. Judge the code as it is today: "this could become a problem if someone changes it" \
+is not an issue (for example, an f-string in SQL that only inserts names fixed in the code). Sample keys in test files and normal, intended behaviour are not issues.
 Report confirmed issues ordered by severity (Critical/High/Medium/Low), each under its own \
 ### heading (not in a table). For each: location citation, what is wrong, a concrete failure \
 scenario, and a suggested fix as a code block. Only cite line numbers you actually read. Do not \
@@ -499,7 +504,8 @@ program (always true), and the real code it is about. Give one verdict:
 - "false": the code or the facts CONTRADICT the claim (for example, the thing said to be missing is \
 present, the described behaviour cannot happen, the code it describes does not exist, something \
 called unused is used, or a "leaked key" is an obvious sample value in a test), or it describes \
-normal, intended behaviour that harms nobody.
+normal, intended behaviour that harms nobody. A problem that would only exist if somebody changed \
+the code later is also "false": judge the code as it is today.
 - "unclear": the claim may be true but what is shown is not enough to prove it (for example, a \
 risk that depends on code elsewhere).
 "... " between lines means code was left out: never conclude that something is missing or unused \
@@ -570,6 +576,14 @@ def verify_ai_findings(findings: list[dict], provider: LLMProvider, store: RepoS
                 verdict, reason = "unclear", "The check could not point to a line of code that proves it."
             if verdict == "confirmed" and f.get("in_tests") and _SECRET_CLAIM.search(f["title"]):
                 verdict, reason = "unclear", "It is in a test file, where keys are normally made-up samples."
+            if verdict == "unclear" and only_if_changed(reason):
+                verdict = "false"   # the checker itself says that the code is safe as it is
+            if is_style_only(f["title"]):
+                verdict, reason = "false", "This is a matter of style, nothing goes wrong because of it."
+            if f["path"].endswith(".py") and is_injection_claim(f"{f['title']} {f['message']}"):
+                safe = injection_impossible(store.read_text(repo_id, f["path"]), f["line"], f["end_line"])
+                if safe:   # worked out by a program, so it overrules the AI
+                    verdict, reason = "false", safe
             if verdict == "false":
                 rejected.append({"id": f["id"], "title": f["title"], "reason": reason})
                 log.info("Rejected AI finding %s (%s): %s", f["path"], f["title"], reason)

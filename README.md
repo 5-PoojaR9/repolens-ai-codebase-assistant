@@ -64,7 +64,9 @@ contain 98% of the expected facts, and every citation points at a real file and 
   (`services/review_check.py`). The checker gets the functions the claim is about, plus facts counted by
   a program ("`uuid` appears on 2 lines"). "Found in the code" needs a line that really exists in the
   file; claims the code contradicts are removed and listed under the answer with the reason; the rest
-  are marked "Not proven". If the check can't run, the answer says so. A `scan_secrets` tool also
+  are marked "Not proven". For SQL injection in Python, a program follows every value in the query back to
+  where it was set (`services/sql_check.py`): if all of them are written in the code, the claim is removed,
+  whatever the AI thinks. If the check can't run, the answer says so. A `scan_secrets` tool also
   checks every file (and `.env` and `*.pem` files) for hard-coded keys. Issues are saved to the
   **Findings** tab with a severity, a clickable location, that result, **Explain & fix** and
   **Dismiss**; duplicates are skipped when you ask again. An AI still does the judging,
