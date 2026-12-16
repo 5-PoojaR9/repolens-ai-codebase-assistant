@@ -92,6 +92,8 @@ def test_the_chat_answer_is_marked(project, mode, marked):
         def run_agent(self, *args):
             yield {"type": "answer", "content": "Call `UserStore.delete_user`."}
 
+        complete_best = LLMProvider.complete_best
+
         def complete(self, system, user):
             return ""
 

@@ -4,6 +4,7 @@ import pytest
 from app.services import repo_store as rs
 from app.services.agent import RepoTools
 from app.services.analysis import AnalysisManager, scan_secrets, secrets_for_agent
+from app.services.llm import LLMProvider
 
 BUGGY = '''import subprocess
 import os
@@ -87,6 +88,8 @@ class ExtractingProvider:
         self.items = items
         self.judge = judge
         self.verify_requests = []
+
+    complete_best = LLMProvider.complete_best
 
     def complete(self, system, user):
         import json as _json
@@ -260,13 +263,15 @@ def test_answer_lists_what_was_really_read(tmp_path, monkeypatch):
             yield {"type": "answer", "content": "After a systematic review of core.py, parser.py and "
                                                 "utils.py I found no bugs."}
 
+        complete_best = LLMProvider.complete_best
+
         def complete(self, system, user):
             return "[]"
 
-    events = list(run_chat(meta, [Message("user", "find bugs")], "bugs", store, None,
+    events = list(run_chat(meta, [Message("user", "is this a real bug?")], "bugs", store, None,
                            Overclaims(), AnalysisManager(store)))
     answer = events[-1]["content"]
-    assert "Reviewed in this answer: `pkg/core.py` (lines 150-250)" in answer  # merged ranges
+    assert "Reviewed in this answer: `pkg/core.py` (lines 150-250 of 300)" in answer  # merged ranges
 
 
 def test_find_bugs_chat_saves_findings(tmp_path, monkeypatch):
@@ -289,6 +294,8 @@ def test_find_bugs_chat_saves_findings(tmp_path, monkeypatch):
         def run_agent(self, system, history, tools, execute, max_steps):
             yield {"type": "answer", "content": "## High - Strings compared with ==\n`src/Login.java:3`"}
 
+        complete_best = LLMProvider.complete_best
+
         def complete(self, system, user):
             if "Claim id=" in user:  # verification step
                 fid = user.split("Claim id=")[1].split(" ", 1)[0]
@@ -298,7 +305,7 @@ def test_find_bugs_chat_saves_findings(tmp_path, monkeypatch):
                     '"description": "Use equals(); == compares references."}]')
 
     manager = AnalysisManager(store)
-    events = list(run_chat(meta, [Message("user", "find bugs")], "bugs", store, None, Reviewer(), manager))
+    events = list(run_chat(meta, [Message("user", "is this a real bug?")], "bugs", store, None, Reviewer(), manager))
     assert [e["type"] for e in events] == ["tool_call", "tool_result", "answer", "findings_added"]
     assert events[3]["count"] == 1
     # the answer says what the check found, and that no file was read (this fake reviewer read nothing)

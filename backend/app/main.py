@@ -744,7 +744,14 @@ def chat(repo_id: str, req: ChatRequest, user: dict = Depends(current_user)):
 
     def events():
         try:
-            while (ev := events_q.get()) is not DONE:
+            while True:
+                try:
+                    ev = events_q.get(timeout=15)
+                except queue.Empty:   # nothing new (the AI is slow): keep the connection open
+                    yield ": still working\n\n"
+                    continue
+                if ev is DONE:
+                    break
                 yield f"data: {json.dumps(ev)}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
         finally:

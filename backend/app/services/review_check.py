@@ -68,6 +68,19 @@ def _section_for(title: str, sections: list[dict]) -> dict | None:
     return best if score >= 0.75 else None
 
 
+def without_fixes(answer: str) -> str:
+    """The answer without its suggested fixes, which may name things that don't exist yet."""
+    out, fixing = [], False
+    for line in answer.split("\n"):
+        if _FIX.match(line):
+            fixing = True
+        elif _HEADING.match(line):
+            fixing = bool(_FIX.match(re.sub(r"^#+\s*", "", line)))
+        if not fixing:
+            out.append(line)
+    return "\n".join(out)
+
+
 def claim_text(title: str, answer: str) -> str:
     """What the review says about one issue, without its suggested fix."""
     s = _section_for(title, _sections(answer))

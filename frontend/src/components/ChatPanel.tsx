@@ -77,10 +77,38 @@ function toolLabel(s: Step): string {
     case "scan_secrets": return "Scanning for hard-coded secrets";
     case "run_tests": return `Running tests ${a.test_path ?? ""}`;
     case "get_schema": return `Reading database schema${a.table_filter ? ` (${a.table_filter})` : ""}`;
+    case "review_code": return `Reading part ${a.part} of ${a.of}: ${a.code}`;
+    case "review_wait": return `The AI's free limit per minute is used up: waiting ${a.seconds} seconds`;
     case "check_review": return "Checking every issue against the real code";
     case "validate_sql": return "Validating SQL against the schema";
     default: return `${s.name}(${JSON.stringify(a)})`;
   }
+}
+
+/** Requests of the Find bugs buttons, and the texts in an answer that offer them (backend: review.py). */
+const CHECK_IMPORTANT = "Find the bugs in this project.";
+const CHECK_EVERYTHING = "Find the bugs in every file of this project.";
+const NOT_FINISHED = "**Not finished yet.**";
+const MORE_TO_READ = "**Check everything**";
+
+/** Where a running code review is: "Reading part 23 of 88 · 3 bugs found so far". */
+function ReviewProgress({ steps }: { steps: Step[] }) {
+  const at = [...steps].reverse().find((s) => s.name === "review_code");
+  if (!at) return null;
+  const { part, of, found } = at.args as { part: number; of: number; found: number };
+  const last = steps[steps.length - 1];
+  return (
+    <div className="review-progress mt-4 rounded-lg border border-fg/10 bg-fg/[0.02] px-3 py-2.5 text-[13px]" role="status">
+      <div className="flex items-center gap-2">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-600" />
+        {last.name === "review_code" ? `Reading part ${part} of ${of}` : toolLabel(last)}
+        {found > 0 && ` · ${found} bug${found === 1 ? "" : "s"} found so far`}
+      </div>
+      <div className="mt-2 h-1 overflow-hidden rounded-full bg-fg/10">
+        <div className="h-full rounded-full bg-brand-500 transition-all" style={{ width: `${(100 * (part - 1)) / of}%` }} />
+      </div>
+    </div>
+  );
 }
 
 function useCopy() {
@@ -334,9 +362,18 @@ export default function ChatPanel({
 
   // Braces matter: newer browsers make scrollIntoView return a Promise, and React would
   // treat any returned value as a cleanup function.
+  // Follow the answer only while the reader is at the end: a long review must not pull them down.
+  const follow = useRef(true);
+  const lastTop = useRef(0);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (follow.current) endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [turns]);
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+    if (scrollHeight - scrollTop - clientHeight < 80) follow.current = true;
+    else if (scrollTop < lastTop.current) follow.current = false;
+    lastTop.current = scrollTop;
+  };
   useEffect(() => {
     return () => abortRef.current?.abort();
   }, []);
@@ -358,7 +395,7 @@ export default function ChatPanel({
     if (!text.trim() || busy) return;
     const mode = useMode; // explicit: setMode() does not take effect until the next render
     const history: ChatMessage[] = [
-      ...turns.filter((t) => !t.error && t.content).map((t) => ({ role: t.role, content: t.content })),
+      ...turns.filter((t) => !t.error && t.content).map((t) => ({ role: t.role, content: t.content.slice(0, 50_000) })),
       { role: "user", content: text.trim() },
     ];
     update((ts) => [
@@ -367,6 +404,7 @@ export default function ChatPanel({
       { role: "assistant", content: "", steps: [], pending: true, mode },
     ]);
     setInput("");
+    follow.current = true;
     setBusy(true);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -416,7 +454,7 @@ export default function ChatPanel({
       clearInterval(timer);
       flush();
       // If stopped mid-answer, keep what had streamed so far.
-      patchLast((t) => ({ ...t, pending: false, content: t.content || t.draft || "", draft: "" }));
+      patchLast((t) => ({ ...t, pending: false, content: t.content || t.draft || (ctrl.signal.aborted ? "*Stopped.*" : ""), draft: "" }));
       setBusy(false);
     }
   }
@@ -426,7 +464,7 @@ export default function ChatPanel({
 
   return (
     <div className="chat flex min-h-0 flex-1 flex-col">
-      <div className="messages flex-1 overflow-y-auto px-6 py-8">
+      <div className="messages flex-1 overflow-y-auto px-6 py-8" onScroll={onScroll}>
         {turns.length === 0 && (
           <div className="empty-chat mx-auto mt-8 max-w-2xl text-center">
             <div className="relative mx-auto mb-5 h-14 w-14">
@@ -477,7 +515,7 @@ export default function ChatPanel({
                 </span>
               <div className="msg assistant min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {!!t.steps?.length && (
-                  <details className="steps group/steps mb-3 w-fit max-w-full rounded-lg border border-fg/[0.06] bg-fg/[0.02] px-3 py-1.5 text-xs text-muted-foreground" open={t.pending}>
+                  <details className="steps group/steps mb-3 w-fit max-w-full rounded-lg border border-fg/[0.06] bg-fg/[0.02] px-3 py-1.5 text-xs text-muted-foreground" open={t.pending && !t.steps.some((s) => s.name === "review_code")}>
                     <summary className="flex cursor-pointer select-none items-center gap-1.5">
                       {t.pending ? <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-600" /> : <Search className="h-3.5 w-3.5" />}
                       {t.pending ? "Working… " : "Explored "}
@@ -501,8 +539,19 @@ export default function ChatPanel({
                 {!!t.testRuns?.length && <TestRunCard runs={t.testRuns} repoId={repo.id} onOpen={onCite} />}
                 {!!t.sqlChecks?.length && <SqlCheckCard checks={t.sqlChecks} repoId={repo.id} />}
                 {t.content && <Markdown text={t.content} onCite={onCite} />}
+                {t.pending && !!t.steps?.length && <ReviewProgress steps={t.steps} />}
                 {t.findingsAdded && <FindingsNote info={t.findingsAdded} onOpen={onShowFindings} />}
                 {t.content && !t.pending && <AnswerActions turn={t} repoName={repo.name} />}
+                {t.mode === "bugs" && !t.pending && !busy && i === turns.length - 1 && (
+                  <div className="review-next mt-3 flex flex-wrap gap-2">
+                    {t.content.includes(NOT_FINISHED) && (
+                      <Button size="sm" onClick={() => send("Continue", "bugs")}><Bug />Continue</Button>
+                    )}
+                    {t.content.includes(MORE_TO_READ) && (
+                      <Button variant="outline" size="sm" onClick={() => send(CHECK_EVERYTHING, "bugs")}><Bug />Check everything</Button>
+                    )}
+                  </div>
+                )}
                 {!t.content && t.draft && (
                   <div className="streaming">
                     <Markdown text={t.draft} onCite={onCite} />
@@ -520,6 +569,18 @@ export default function ChatPanel({
       <div className="composer px-4 pb-4 pt-1">
        <div className="mx-auto max-w-3xl">
         {mode === "tests" && <ExecutionBanner repo={repo} />}
+        {mode === "bugs" && !busy && (
+          <div className="quick-actions mb-2 flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" title="Reads the riskiest files: login, API, database, uploads"
+              onClick={() => send(CHECK_IMPORTANT, "bugs")}>
+              <Bug />Check what matters
+            </Button>
+            <Button variant="outline" size="sm" title="Reads every code file. A large project takes long and uses much of the AI's free daily limit; you can stop and continue at any time"
+              onClick={() => send(CHECK_EVERYTHING, "bugs")}>
+              <Search />Check everything
+            </Button>
+          </div>
+        )}
         {mode === "docs" && !busy && (
           <div className="quick-actions mb-2 flex flex-wrap gap-2">
             <Button

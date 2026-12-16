@@ -59,10 +59,23 @@ contain 98% of the expected facts, and every citation points at a real file and 
   block (`shop/api.py:12-16` as the first line of code), where it can't be clicked, and gpt-oss
   sometimes leaks a raw tool call (`<|channel|>...`) into its answer. Both are fixed before the
   answer is shown. This raised answers that cite the right file from 1/6 to 5/6.
+* **Find bugs reads the code itself, part by part.** When the AI chose what to open, it read 20 lines of a
+  479-line file and said the project was fine. Now a program lists the code files (login, API and database
+  code first, tests left out), cuts them between functions, and the AI reviews every part
+  (`services/review.py`). Each bug must quote a line that is really there. The answer says how much was read,
+  counted by the program. Questions about one bug still go to the agent.
+* **Two sizes, one click.** *Check what matters* reads the riskiest files (a small project completely), *Check
+  everything* reads all code files. Both run to the end by themselves, show "Reading part 23 of 88 · 3 bugs found so
+  far", and save every few parts, so *Stop* and *Continue* work. A large project can need more than one day of
+  Groq's free limit.
+* **A program disproves what it can.** "X is not defined", "x may be None" when the same line checks it, and "this
+  generator is never iterated" are decided without an AI (`services/disproof.py`). Only the main model may mark a
+  bug as found in the code; when a smaller backup model had to check it, it says "not proven".
 * **Bug reports are checked before you see them, the same for every language.** AI reviewers guess,
   so in *Find bugs* mode nothing is shown until every reported issue has been compared with the code
   (`services/review_check.py`). The checker gets the functions the claim is about, plus facts counted by
-  a program ("`uuid` appears on 2 lines"). "Found in the code" needs a line that really exists in the
+  a program ("`uuid` appears on 2 lines") and found in the other files: that page, that
+  list or that password hashing may exist there (`services/elsewhere.py`). "Found in the code" needs a line that really exists in the
   file; claims the code contradicts are removed and listed under the answer with the reason; the rest
   are marked "Not proven". For SQL injection in Python, a program follows every value in the query back to
   where it was set (`services/sql_check.py`): if all of them are written in the code, the claim is removed,

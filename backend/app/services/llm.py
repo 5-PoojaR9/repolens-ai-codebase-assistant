@@ -108,6 +108,11 @@ class LLMProvider(ABC):
         """One plain request without tools (used for small follow-up jobs)."""
         raise NotImplementedError
 
+    def complete_best(self, system: str, user: str) -> tuple[str, bool]:
+        """Like complete, but waits for the main model when it is only busy for a moment.
+        (answer, whether the main model gave it)"""
+        return self.complete(system, user), True
+
 
 class ChatModel(ABC):
     def __init__(self, preset: dict):
@@ -115,6 +120,8 @@ class ChatModel(ABC):
             [settings.llm_model or preset["model"], *(settings.llm_fallback_models or preset["fallbacks"])]
         ))
         self._demoted: dict[str, float] = {}
+        self._last_error: Exception | None = None
+        self._here = threading.local()   # .best: this thread wants only the main model
 
     DEMOTE_SECONDS = 600     # default: skip a failing model for 10 minutes
     MAX_WAIT_SECONDS = 180   # give up if no model recovers within this time
@@ -134,14 +141,16 @@ class ChatModel(ABC):
         every model is temporarily unavailable, wait for the first one to recover.
         """
         deadline = time.time() + self.MAX_WAIT_SECONDS
+        models = self.models[:1] if getattr(self._here, "best", False) else self.models
         last_error: Exception | None = None
         while time.time() < deadline:
             now = time.time()
-            healthy = [m for m in self.models if self._demoted.get(m, 0) <= now]
+            healthy = [m for m in models if self._demoted.get(m, 0) <= now]
             if not healthy and last_error is not None and not self._worth_waiting(last_error):
                 raise last_error  # e.g. every model keeps producing broken output: waiting won't help
             if not healthy:
-                wait = min(self._demoted[m] for m in self.models) - now
+                wait = min(self._demoted[m] for m in models) - now
+                last_error = last_error or self._last_error   # from an earlier request
                 if wait > self.MAX_SINGLE_WAIT_SECONDS and last_error is not None:
                     # e.g. the free DAILY limit is used up on every model: tell the user now
                     # instead of leaving them on "Working..." for minutes.
@@ -155,7 +164,7 @@ class ChatModel(ABC):
                 except Exception as e:
                     if not should_fall_back(e):
                         raise
-                    last_error = e
+                    last_error = self._last_error = e
                     pause = self._demote_seconds(e)
                     self._demoted[model] = time.time() + pause
                     log.warning("Model %s unavailable for %.0fs (%s)", model, pause, str(e)[:160])
@@ -163,6 +172,18 @@ class ChatModel(ABC):
 
     @abstractmethod
     def run_agent(self, system, history, tools, execute, max_steps) -> Iterator[dict]: ...
+
+    def complete_best(self, system: str, user: str) -> tuple[str, bool]:
+        self._here.best = True
+        try:
+            return self.complete(system, user), True
+        except Exception as e:
+            if len(self.models) < 2:
+                raise
+            log.warning("The main model can't answer now, using a smaller one (%s)", str(e)[:120])
+        finally:
+            self._here.best = False
+        return self.complete(system, user), False
 
 
 class Embedder(ABC):
@@ -238,6 +259,12 @@ class OpenAICompatibleChat(ChatModel):
         if "qwen3" in model:
             return {"reasoning_format": "hidden"}  # keep <think> text out of answers
         return {}
+
+    def _options_now(self, model: str) -> dict:
+        options = self._model_options(model)
+        if getattr(self._here, "best", False) and "reasoning_effort" in options:
+            options = {**options, "reasoning_effort": "medium"}   # a judgement: worth more thinking
+        return options
 
     @classmethod
     def _fall_back(cls, e: Exception) -> bool:
@@ -341,7 +368,7 @@ class OpenAICompatibleChat(ChatModel):
                     kwargs = dict(
                         model=model, messages=messages,
                         temperature=0.2 + 0.3 * (attempt + sample),  # vary sampling on retries
-                        extra_body=self._model_options(model) or None,
+                        extra_body=self._options_now(model) or None,
                         stream=True,
                     )
                     if tools:  # a request without tools must not mention tools at all
@@ -694,6 +721,9 @@ class CompositeProvider(LLMProvider):
 
     def complete(self, system, user):
         return self.chat.complete(system, user)
+
+    def complete_best(self, system, user):
+        return self.chat.complete_best(system, user)
 
 
 def is_daily_limit(e: Exception) -> bool:

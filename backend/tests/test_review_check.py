@@ -95,10 +95,12 @@ def test_wrong_claims_are_removed_before_the_answer_is_shown(project):
             yield {"type": "token", "text": "Unused imports"}
             yield {"type": "answer", "content": REVIEW}
 
+        complete_best = LLMProvider.complete_best
+
         def complete(self, system, user):
             return fake.complete(system, user)
 
-    events = list(run_chat(meta, [Message("user", "find bugs")], "bugs", store, None, Reviewer(), analysis))
+    events = list(run_chat(meta, [Message("user", "is this a real bug?")], "bugs", store, None, Reviewer(), analysis))
     assert "token" not in [e["type"] for e in events]          # nothing unchecked while it is written
     answer = next(e["content"] for e in events if e["type"] == "answer")
     assert "1 found in the code · 2 not proven · 1 wrong" in answer
@@ -116,6 +118,8 @@ def test_confirmed_without_real_proof_is_not_verified(project):
     _, analysis, meta = project
 
     class NoProof(ExtractingProvider):
+        complete_best = LLMProvider.complete_best
+
         def complete(self, system, user):
             import re
             return re.sub(r'"proof": "[^"]*"', '"proof": "an invented line"', super().complete(system, user))
@@ -138,6 +142,8 @@ def test_failed_check_is_said_out_loud(project):
     _, analysis, meta = project
 
     class Down:
+        complete_best = LLMProvider.complete_best
+
         def complete(self, system, user):
             raise RuntimeError("busy")
 
@@ -167,6 +173,8 @@ def test_issues_the_ai_forgot_to_list_are_asked_for_again(project):
     class Forgetful(ExtractingProvider):
         """Lists only two issues the first time."""
         asked = []
+
+        complete_best = LLMProvider.complete_best
 
         def complete(self, system, user):
             if "Code review" in user:

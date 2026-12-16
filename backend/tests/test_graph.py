@@ -70,7 +70,7 @@ def test_bugs_mode_adds_review_footer_and_saves_findings(repo, monkeypatch):
         def update_confidence(self, rid, updates):
             assert not updates
 
-    events = list(run_chat(_meta(store, repo_id), [llm.Message("user", "find bugs")],
+    events = list(run_chat(_meta(store, repo_id), [llm.Message("user", "is this a real bug?")],
                            "bugs", store, indexes, provider, analysis=Analysis()))
     kinds = [e["type"] for e in events if e["type"] != "token"]
     assert kinds[-2:] == ["answer", "findings_added"]   # findings are saved after the answer

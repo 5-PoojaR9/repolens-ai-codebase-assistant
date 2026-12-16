@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     # Kept outside backend/ so cloned repos (full of .py files) never trigger uvicorn --reload.
     data_dir: Path = BACKEND_DIR.parent / "data"
     max_agent_steps: int = 12
+    review_important_parts: int = 25     # "Find the bugs" reads the most important files: this many parts of ~150 lines
     max_tool_output_chars: int = 5000    # keeps agent context small for free-tier token limits
     max_file_bytes: int = 500_000        # skip larger source files
     max_upload_mb: int = 100             # ZIP upload limit
