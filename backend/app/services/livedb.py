@@ -313,7 +313,8 @@ class LiveDbManager:
                 cur.execute("SET SESSION TRANSACTION READ ONLY")
                 cur.execute("START TRANSACTION READ ONLY")
             elif cfg.dialect == "postgres":
-                cur.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                # This transaction. (SET SESSION CHARACTERISTICS would only count from the next one.)
+                cur.execute("SET TRANSACTION READ ONLY")
                 cur.execute(f"SET statement_timeout = {TIMEOUT_S * 1000}")
             else:
                 cur.execute("PRAGMA query_only = ON")
