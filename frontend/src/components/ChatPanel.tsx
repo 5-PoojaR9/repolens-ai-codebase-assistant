@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { useMutation } from "@tanstack/react-query";
 import {
+  Play,
   ArrowUp, Bot, Bug, Check, ClipboardList, Copy, Database, Download, FileText, FlaskConical, Lightbulb, Loader2,
   MessageSquare, Search, Sparkles, Square,
 } from "lucide-react";
@@ -85,11 +86,31 @@ function toolLabel(s: Step): string {
   }
 }
 
-/** Requests of the Find bugs buttons, and the texts in an answer that offer them (backend: review.py). */
-const CHECK_IMPORTANT = "Find the bugs in this project.";
-const CHECK_EVERYTHING = "Find the bugs in every file of this project.";
-const NOT_FINISHED = "**Not finished yet.**";
-const MORE_TO_READ = "**Check everything**";
+const FIND_BUGS = "Find the bugs in this project.";
+/** In a Find bugs report with files left to read (backend: review.py); shown as the Continue button. */
+const CONTINUE_HINT = "▶️ **Continue** reads the rest.";
+
+/** A Find bugs report: the bugs, with "To check yourself" and "What was read" folded up. */
+function Report({ text, onCite }: { text: string; onCite: (t: FileTarget) => void }) {
+  const [main, ...folded] = text.replace(CONTINUE_HINT, "").split(/^## (?=To check yourself \(\d+\)$|What was read$)/m);
+  return (
+    <>
+      <Markdown text={main} onCite={onCite} />
+      {folded.map((part) => {
+        const end = part.indexOf("\n");
+        const title = part.slice(0, end).trim();
+        return (
+          <details key={title.replace(/\d+/, "")} className="folded mt-3 rounded-lg border border-fg/10 bg-fg/[0.02] px-3 py-2">
+            <summary className="cursor-pointer select-none text-[13px] text-muted-foreground hover:text-foreground">
+              {title.replace(/^To check yourself \((\d+)\)$/, "$1 to check yourself")}
+            </summary>
+            <div className="mt-2"><Markdown text={part.slice(end)} onCite={onCite} /></div>
+          </details>
+        );
+      })}
+    </>
+  );
+}
 
 /** Where a running code review is: "Reading part 23 of 88 · 3 bugs found so far". */
 function ReviewProgress({ steps }: { steps: Step[] }) {
@@ -200,7 +221,8 @@ function suggestFileName(answer: string, mode: Mode | undefined, repoName: strin
 function AnswerActions({ turn, repoName }: { turn: Turn; repoName: string }) {
   const { copied, copy } = useCopy();
   const doc = extractDocument(turn.content);
-  const name = suggestFileName(turn.content, turn.mode, repoName);
+  const name = turn.mode === "bugs" && turn.content.includes("## What was read")
+    ? "bug-report.md" : suggestFileName(turn.content, turn.mode, repoName);
   return (
     <div className="answer-actions mt-2 flex flex-wrap gap-1.5">
       <Button variant="ghost" size="xs" onClick={() => copy(doc)}>
@@ -459,6 +481,8 @@ export default function ChatPanel({
     }
   }
 
+  const last = turns[turns.length - 1];
+  const canContinue = !busy && last?.mode === "bugs" && last.content.includes(CONTINUE_HINT);
   const current = MODES.find((m) => m.id === mode)!;
   const modeLabel = (m?: Mode) => MODES.find((x) => x.id === m)?.label;
 
@@ -538,19 +562,12 @@ export default function ChatPanel({
                 )}
                 {!!t.testRuns?.length && <TestRunCard runs={t.testRuns} repoId={repo.id} onOpen={onCite} />}
                 {!!t.sqlChecks?.length && <SqlCheckCard checks={t.sqlChecks} repoId={repo.id} />}
-                {t.content && <Markdown text={t.content} onCite={onCite} />}
+                {t.content && (t.mode === "bugs" ? <Report text={t.content} onCite={onCite} /> : <Markdown text={t.content} onCite={onCite} />)}
                 {t.pending && !!t.steps?.length && <ReviewProgress steps={t.steps} />}
                 {t.findingsAdded && <FindingsNote info={t.findingsAdded} onOpen={onShowFindings} />}
                 {t.content && !t.pending && <AnswerActions turn={t} repoName={repo.name} />}
-                {t.mode === "bugs" && !t.pending && !busy && i === turns.length - 1 && (
-                  <div className="review-next mt-3 flex flex-wrap gap-2">
-                    {t.content.includes(NOT_FINISHED) && (
-                      <Button size="sm" onClick={() => send("Continue", "bugs")}><Bug />Continue</Button>
-                    )}
-                    {t.content.includes(MORE_TO_READ) && (
-                      <Button variant="outline" size="sm" onClick={() => send(CHECK_EVERYTHING, "bugs")}><Bug />Check everything</Button>
-                    )}
-                  </div>
+                {canContinue && i === turns.length - 1 && (
+                  <Button size="sm" className="review-next mt-3" onClick={() => send("Continue", "bugs")}><Play />Continue</Button>
                 )}
                 {!t.content && t.draft && (
                   <div className="streaming">
@@ -569,16 +586,9 @@ export default function ChatPanel({
       <div className="composer px-4 pb-4 pt-1">
        <div className="mx-auto max-w-3xl">
         {mode === "tests" && <ExecutionBanner repo={repo} />}
-        {mode === "bugs" && !busy && (
+        {mode === "bugs" && !busy && !canContinue && (
           <div className="quick-actions mb-2 flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" title="Reads the riskiest files: login, API, database, uploads"
-              onClick={() => send(CHECK_IMPORTANT, "bugs")}>
-              <Bug />Check what matters
-            </Button>
-            <Button variant="outline" size="sm" title="Reads every code file. A large project takes long and uses much of the AI's free daily limit; you can stop and continue at any time"
-              onClick={() => send(CHECK_EVERYTHING, "bugs")}>
-              <Search />Check everything
-            </Button>
+            <Button variant="outline" size="sm" onClick={() => send(FIND_BUGS, "bugs")}><Bug />Find bugs in this project</Button>
           </div>
         )}
         {mode === "docs" && !busy && (

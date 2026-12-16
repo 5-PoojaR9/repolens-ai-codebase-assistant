@@ -42,8 +42,11 @@ PARTS_PER_CHECK = 4      # after this many parts: check and save the bugs, show 
 DAILY_LIMIT = "the AI's free limit for today is used up. You can continue later, at the latest tomorrow"
 WAIT_SECONDS = 45        # when the AI's free limit per minute is used up ...
 MAX_WAITS = 3            # ... this many times in a row, then stop
-NOT_FINISHED = "**Not finished yet.**"          # the chat shows a Continue button for this text,
-MORE_TO_READ = "**Check everything**"          # and a Check everything button for this one
+# The chat looks for these texts (ChatPanel.tsx): the first one becomes the Continue button, the other
+# two are the parts of the report that are folded up.
+CONTINUE_HINT = "▶️ **Continue** reads the rest."
+CHECK_YOURSELF = "## To check yourself"
+WHAT_WAS_READ = "## What was read"
 CODE = {"python", "vue", "svelte", "shell", "powershell", "dart", "lua", "groovy", "r", *TS_LANGUAGES}
 
 # ------------------------------------------------------------------ what is being asked
@@ -69,16 +72,18 @@ _GENERAL = set("""find check look search review scan audit detect show list tell
 
 def review_request(messages: list, files: list[str]) -> tuple[list[str], str] | None:
     """(files, scope) when the chat asks for a review, else None. Scope: "important" (the normal
-    choice), "all", or "named" for one file or folder. "Continue" repeats the request before it."""
+    choice), "all", or "named" for one file or folder. After an unfinished report, "Continue" reads all
+    that is left ("rest"), or the rest of the named files."""
     users = [m.content for m in messages if m.role == "user"]
     last_answer = next((m.content for m in reversed(messages) if m.role == "assistant"), "")
     question = users[-1] if users else ""
-    if _CONTINUE.match(question.strip()):
-        question = next((q for q in reversed(users) if not _CONTINUE.match(q.strip())), "") if NOT_FINISHED in last_answer else ""
+    more = bool(_CONTINUE.match(question.strip()))
+    if more:
+        question = next((q for q in reversed(users) if not _CONTINUE.match(q.strip())), "") if CONTINUE_HINT in last_answer else ""
     wanted = requested_files(question, files)
     if not wanted:
         return None
-    return wanted, "named" if len(wanted) < len(files) else "all" if _EVERYTHING.search(question) else "important"
+    return wanted, "named" if len(wanted) < len(files) else "rest" if more else "all" if _EVERYTHING.search(question) else "important"
 
 
 def requested_files(question: str, files: list[str]) -> list[str] | None:
@@ -171,8 +176,8 @@ class Review:
     """What one run read and found."""
     scope: str = "all"
     files: dict[str, int] = field(default_factory=dict)            # every file in scope -> its lines
-    all_files: int = 0                                             # the whole project
-    all_lines: int = 0
+    all_lines: int = 0                                             # the whole project
+    all_before: int = 0                                            # its lines read in earlier runs
     before: dict[str, int] = field(default_factory=dict)           # lines read in earlier runs
     read: list[Segment] = field(default_factory=list)
     items: list[dict] = field(default_factory=list)
@@ -238,18 +243,19 @@ def plan(store: RepoStore, repo_id: str, wanted: list[str], scope: str = "all"
     """(empty review, the parts still to read, saved progress, file -> digest)"""
     everything = rank_files(store, repo_id, wanted)
     ranked = choose(everything, scope)
-    if len(ranked) == len(everything) and scope == "important":
-        scope = "all"
     progress = _load_progress(store, repo_id)
-    digests = {rel: _digest(src) for rel, src in ranked}
+    digests = {rel: _digest(src) for rel, src in everything}
     done = {rel: p["read_to"] for rel, p in progress.items() if digests.get(rel) == p.get("digest")}
-    review = Review(scope=scope, files={rel: len(src.splitlines()) for rel, src in ranked},
-                    all_files=len(everything), all_lines=sum(len(src.splitlines()) for _, src in everything))
+    review = Review(scope=scope, files={rel: len(src.splitlines()) for rel, src in ranked})
     if review.files and all(done.get(rel, 0) >= n for rel, n in review.files.items()):
-        done, review.restarted = {}, True      # everything was read: start again
+        review.restarted = True      # all of it was read: start again
         for rel in review.files:
             progress.pop(rel, None)
+            done.pop(rel, None)
     review.before = {rel: min(done.get(rel, 0), n) for rel, n in review.files.items()}
+    sizes = {rel: len(src.splitlines()) for rel, src in everything}
+    review.all_lines = sum(sizes.values())
+    review.all_before = sum(min(done.get(rel, 0), n) for rel, n in sizes.items())
     parts = _pack([s for rel, src in ranked for s in split_file(rel, src, done.get(rel, 0) + 1)])
     review.total = len(parts)
     return review, parts, progress, digests
@@ -335,7 +341,7 @@ def run_review(store: RepoStore, repo_id: str, wanted: list[str], scope: str, pr
     review, parts, progress, digests = plan(store, repo_id, wanted, scope)
     sources = {rel: store.read_text(repo_id, rel) for rel in {s.path for p in parts for s in p}}
     note = role_note(store, repo_id) or ""
-    secrets = secrets_section(store, repo_id)
+    secrets = possible_secrets(store, repo_id) if scope != "rest" else []   # they were in the first report
     totals = {"added": [], "duplicates": [], "rejected": []}
     seen: list[dict] = []          # findings already reported in this run
     new: list[dict] = []           # bugs of the parts since the last check
@@ -358,6 +364,7 @@ def run_review(store: RepoStore, repo_id: str, wanted: list[str], scope: str, pr
             # Not marked as read, so these parts come back next time.
             review.stopped = (DAILY_LIMIT if outcome.get("daily_limit") else "the check against the code could not run")
             review.done -= len(unsaved)
+            review.read = review.read[: len(review.read) - sum(map(len, unsaved))]
         else:                      # only now: a part counts as read when its bugs are saved
             for s in (s for p in unsaved for s in p):
                 progress[s.path] = {"digest": digests[s.path], "read_to": s.end}
@@ -365,16 +372,16 @@ def run_review(store: RepoStore, repo_id: str, wanted: list[str], scope: str, pr
         new.clear()
         unsaved.clear()
         yield {"type": "answer", "content": report(review, sources, secrets)}
-        if totals["added"] or totals["duplicates"] or totals["rejected"]:
+        if totals["added"] or totals["duplicates"]:      # claims that were wrong are only in the log
             yield {"type": "findings_added", "count": len(totals["added"]),
                    "titles": [f["title"] for f in totals["added"]][:10],
                    "unconfirmed": sum(f["confidence"] == "unconfirmed" for f in totals["added"]),
-                   "duplicates": totals["duplicates"][:50], "rejected": totals["rejected"][:50]}
+                   "duplicates": totals["duplicates"][:50], "rejected": []}
 
     for n, part in enumerate(parts, 1):
         shown = ", ".join(f"{s.path.rsplit('/', 1)[-1]}:{s.start}-{s.end}" for s in part[:3]) + (
             f" and {len(part) - 3} more" if len(part) > 3 else "")
-        real = sum(c["state"] != "wrong" for c in review.checked)
+        real = sum(c["state"] == "proven" for c in review.checked)
         yield {"type": "tool_call", "name": "review_code",
                "args": {"part": n, "of": len(parts), "code": shown, "found": real}}
         code = "\n\n".join(f"### {s.path} (lines {s.start}-{s.end} of {len(sources[s.path].splitlines())})\n{s.text}" for s in part)
@@ -456,55 +463,52 @@ def write_answer(items: list[dict], sources: dict[str, str]) -> str:
     return "\n\n".join(out)
 
 
-def report(review: Review, sources: dict[str, str], secrets: str = "") -> str:
-    """The whole answer, for what was read so far."""
+def report(review: Review, sources: dict[str, str], secrets: list[str] = []) -> str:
+    """The whole answer, for what was read so far: one line, the bugs found in the code, and two
+    sections that the chat folds up. Claims that turned out wrong are left out."""
     state = {c["title"]: c["state"] for c in review.checked}
-    real = [i for i in review.items if state.get(i["title"]) != "wrong"]
-    real.sort(key=lambda i: SEVERITY_RANK[i["severity"]])
-    shown = real[:MAX_ISSUES_SHOWN]
-    wrong = [c for c in review.checked if c["state"] == "wrong"]
-    names = {i["title"] for i in shown}
-    text = write_answer(shown, sources)
-    if review.checked:
-        text = mark_review(text, [c for c in review.checked if c["title"] in names])
+    ranked = sorted(review.items, key=lambda i: SEVERITY_RANK[i["severity"]])
+    bugs = [i for i in ranked if state.get(i["title"]) == "proven"]
+    unsure = [i for i in ranked if state.get(i["title"]) == "unproven"]
+
+    def section(items: list[dict]) -> str:
+        shown = items[: MAX_ISSUES_SHOWN // 2]
+        names = {i["title"] for i in shown}
+        text = mark_review(write_answer(shown, sources), [c for c in review.checked if c["title"] in names])
         text = re.sub(r"^> \*\*Checked against the code:\*\*[^\n]*", "", text).strip()
-        count = {k: sum(c["state"] == k for c in review.checked) for k in ("proven", "unproven")}
-        text = (f"> **Checked against the code:** {count['proven']} found in the code · {count['unproven']} not proven"
-                f" · {len(wrong)} wrong" + (" (removed, listed below the answer)" if wrong else "") + f"\n\n{text}")
-    if len(real) > len(shown):
-        text += f"\n\n*And {len(real) - len(shown)} less serious ones: see the Findings tab.*"
-    if not real:
-        text = f"{text}\n\n{NOTHING_FOUND}".strip()
-    return f"{coverage_note(review)}\n\n{text}{secrets}\n\n---\n*Reviewed in this answer: {reviewed_list(review)}.*"
+        if len(items) > len(shown):
+            text += f"\n\n*And {len(items) - len(shown)} less serious ones: see the Findings tab.*"
+        return text
+
+    top = summary(review, len(bugs), len(unsure) + len(secrets))
+    out = [top]
+    if bugs:
+        out.append(section(bugs))
+    elif not unsure and not secrets and CONTINUE_HINT not in top:   # no praise for a part of the code
+        out.append(NOTHING_FOUND)
+    if unsure or secrets:
+        out.append(f"{CHECK_YOURSELF} ({len(unsure) + len(secrets)})")
+        if unsure:
+            out.append(re.sub(r"^## \w+\n+", "", section(unsure), flags=re.M))
+        if secrets:
+            out.append("### Possible passwords or keys in the code\n\nFound by a text search:\n\n" + "\n".join(secrets[:10])
+                       + (f"\n- and {len(secrets) - 10} more" if len(secrets) > 10 else ""))
+    if review.read:
+        out.append(f"{WHAT_WAS_READ}\n\n{reviewed_list(review)}")
+    return "\n\n".join(out)
 
 
 # ------------------------------------------------------------------ what the user is told
-def coverage_note(review: Review) -> str:
-    """For the top of the answer: how much was read. Counted, not claimed."""
-    total = sum(review.files.values())
-    now = sum(s.end - s.start + 1 for s in review.read)
-    so_far = now + sum(review.before.values())
-    files_now = len({s.path for s in review.read})
-    text = f"> **Read line by line:** {now:,} lines in {files_now} file{'s' * (files_now != 1)}"
-    if so_far > now:
-        text += f", {so_far:,} with your earlier reviews (those bugs are in the Findings tab)"
-    percent = 100 * so_far // max(total, 1)
-    if review.scope == "important":
-        text += (f". That is **{percent}%** of the {len(review.files)} most important files (like login, API and "
-                 f"database), which are {100 * total // max(review.all_lines, 1)}% of all the code.")
-    else:
-        text += f". That is **{percent}%** of the {total:,} lines of code"
-        text += " (tests are not counted)." if len(review.files) > 1 else " in this file."
+def summary(review: Review, bugs: int, unsure: int) -> str:
+    """The line on top. How much was read is counted, not claimed."""
+    so_far = review.all_before + sum(s.end - s.start + 1 for s in review.read)
+    more = " more" if review.all_before and not review.restarted else ""
+    text = (f"> **Read {so_far:,} of {review.all_lines:,} lines. Found {bugs or 'no'}{more} bug{'s' * (bugs != 1)}.**"
+            + (f" {unsure} to check yourself." if unsure else "")
+            + (" Earlier bugs are in the Findings tab." if more else ""))
     if review.stopped:
         text += f"\n>\n> ⚠️ It stopped early because {review.stopped}."
-    if review.done < review.total:
-        text += f"\n>\n> ▶️ {NOT_FINISHED} {review.done} of {review.total} parts are read. *Continue* goes on from there."
-    elif review.scope == "important":
-        text += (f"\n>\n> The other {review.all_files - len(review.files)} files are less risky and were not read. "
-                 f"{MORE_TO_READ} reads them too.")
-    if review.restarted:
-        text += "\n>\n> All of this had been read before, so this review started again from the beginning."
-    return text
+    return text + (f"\n\n{CONTINUE_HINT}" if so_far < review.all_lines else "")
 
 
 def reviewed_list(review: Review) -> str:
@@ -514,19 +518,13 @@ def reviewed_list(review: Review) -> str:
     whole = [p for p, (a, b) in spans.items() if a == 1 and b == review.files[p]]
     parts = [f"`{p}` (lines {a}-{b} of {review.files[p]})" for p, (a, b) in spans.items() if p not in whole]
     names = [f"`{p.rsplit('/', 1)[-1]}`" if len(whole) > 5 else f"`{p}`" for p in whole]
-    return "; ".join(([", ".join(names) + " (completely)"] if names else []) + parts)
+    return "; ".join(([", ".join(names) + " (completely)"] if names else []) + parts) + ". Tests are not read."
 
 
-NOTHING_FOUND = ("**No bugs found** in the code that was read. That is a good sign, not a guarantee: an AI can "
-                 "miss bugs, above all ones that only show when the app is running.")
+NOTHING_FOUND = "That is a good sign, not a guarantee: an AI can miss bugs."
 
 
-def secrets_section(store: RepoStore, repo_id: str) -> str:
+def possible_secrets(store: RepoStore, repo_id: str) -> list[str]:
     """Keys and passwords found by a program in every file, tests left out."""
-    found = [f for f in scan_secrets(store, repo_id) if not f.in_tests and not _is_test_path(f.path)]
-    if not found:
-        return ""
-    lines = [f"- `{f.path}:{f.line}`: {f.title}" for f in found[:10]]
-    if len(found) > 10:
-        lines.append(f"- and {len(found) - 10} more")
-    return "\n\n## Possible passwords or keys in the code\n\nFound by a text search, so check each one:\n\n" + "\n".join(lines)
+    return [f"- `{f.path}:{f.line}`: {f.title}" for f in scan_secrets(store, repo_id)
+            if not f.in_tests and not _is_test_path(f.path)]

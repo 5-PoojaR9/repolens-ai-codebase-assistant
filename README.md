@@ -64,10 +64,10 @@ contain 98% of the expected facts, and every citation points at a real file and 
   code first, tests left out), cuts them between functions, and the AI reviews every part
   (`services/review.py`). Each bug must quote a line that is really there. The answer says how much was read,
   counted by the program. Questions about one bug still go to the agent.
-* **Two sizes, one click.** *Check what matters* reads the riskiest files (a small project completely), *Check
-  everything* reads all code files. Both run to the end by themselves, show "Reading part 23 of 88 · 3 bugs found so
-  far", and save every few parts, so *Stop* and *Continue* work. A large project can need more than one day of
-  Groq's free limit.
+* **One button.** *Find bugs* reads the riskiest files first (a small project completely) and *Continue* reads the
+  rest. The answer starts with one line ("Read 3,594 of 12,423 lines. Found 2 bugs."), then the proven bugs; what
+  could not be proven is folded up under "3 to check yourself". It saves every few parts, so *Stop* is safe. A large
+  project can need more than one day of Groq's free limit.
 * **A program disproves what it can.** "X is not defined", "x may be None" when the same line checks it, and "this
   generator is never iterated" are decided without an AI (`services/disproof.py`). Only the main model may mark a
   bug as found in the code; when a smaller backup model had to check it, it says "not proven".
