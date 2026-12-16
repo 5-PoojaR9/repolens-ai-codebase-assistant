@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Cpu, FileSearch, GitCommitHorizontal, Loader2, MessageSquare, PanelRightClose, PanelRightOpen, RefreshCw, SearchX, Table2,
+  Cpu, FileSearch, GitCommitHorizontal, Loader2, MessageSquare, PanelLeftOpen, PanelRightClose, PanelRightOpen, RefreshCw, SearchX, Table2,
 } from "lucide-react";
 import { LangDot, mainLanguage, RepoAvatar } from "./components/brand";
 import { api, Repo, setSignedOutHandler, User } from "./api";
@@ -15,6 +15,7 @@ import Sidebar from "./components/Sidebar";
 import ChatPanel, { QueuedPrompt, Turn } from "./components/ChatPanel";
 import Home from "./components/Home";
 import FindingsPanel from "./components/FindingsPanel";
+import ResizeHandle, { Closed } from "./components/ResizeHandle";
 import SchemaPanel from "./components/SchemaPanel";
 import FileViewer, { FileTarget } from "./components/FileViewer";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -139,7 +140,8 @@ function Workspace({ user }: { user: User }) {
   const dirty = useRef(new Set<string>());              // chats changed since they were last saved
   const [showAccount, setShowAccount] = useState(false);
   const [target, setTarget] = useState<FileTarget | null>(null);
-  const [showFiles, setShowFiles] = useState(true);
+  const [closed, setClosed] = useState<Closed>(null); // a pane dragged (or switched) shut
+  const showLeft = useCallback(() => setClosed((c) => (c === "left" ? null : c)), []);
   const [queued, setQueued] = useState<QueuedPrompt | null>(null);
 
   const repo = repos.find((r) => r.id === repoId) ?? null;
@@ -233,16 +235,18 @@ function Workspace({ user }: { user: User }) {
   const openChat = (id: string) => {
     if (!repoId) return;
     setActiveChat((a) => ({ ...a, [repoId]: id }));
+    showLeft();
     if (tab !== "chat") navigate(repoPath(repoId, "chat"));
   };
   const startNewChat = () => {
     if (!repoId) return;
     createChat(repoId);
+    showLeft();
     if (tab !== "chat") navigate(repoPath(repoId, "chat"));
   };
 
   const openFile = useCallback((t: FileTarget) => {
-    setShowFiles(true);
+    setClosed((c) => (c === "code" ? null : c));
     setTarget(t);
   }, []);
 
@@ -250,6 +254,7 @@ function Workspace({ user }: { user: User }) {
 
   const askInChat =(text: string, mode: QueuedPrompt["mode"]) => {
     setQueued({ text, mode });
+    showLeft();
     if (repoId) navigate(repoPath(repoId, "chat"));
   };
 
@@ -377,20 +382,28 @@ function Workspace({ user }: { user: User }) {
                     </div>
                   </div>
                   <nav className="view-tabs inline-flex rounded-xl border border-fg/[0.06] bg-page/70 p-1" aria-label="Views">
-                    <TabLink to={repoPath(repo.id, "chat")} icon={<MessageSquare />} label="Chat" />
-                    <TabLink to={repoPath(repo.id, "findings")} icon={<FileSearch />} label="Findings" />
-                    <TabLink to={repoPath(repo.id, "schema")} icon={<Table2 />} label="Schema" />
+                    <TabLink onClick={showLeft} to={repoPath(repo.id, "chat")} icon={<MessageSquare />} label="Chat" />
+                    <TabLink onClick={showLeft} to={repoPath(repo.id, "findings")} icon={<FileSearch />} label="Findings" />
+                    <TabLink onClick={showLeft} to={repoPath(repo.id, "schema")} icon={<Table2 />} label="Schema" />
                   </nav>
                 </div>
                 <div className="topbar-actions flex items-center gap-2">
                   {repo.source_type === "github" && <SyncControl repo={repo} />}
-                  <Button variant="outline" size="sm" onClick={() => setShowFiles((s) => !s)}>
-                    {showFiles ? <PanelRightClose /> : <PanelRightOpen />}
-                    {showFiles ? "Hide code" : "Show code"}
+                  <Button variant="outline" size="sm" onClick={() => setClosed(closed ? null : "code")}>
+                    {closed === "left" ? <PanelLeftOpen /> : closed ? <PanelRightOpen /> : <PanelRightClose />}
+                    {closed === "left" ? `Show ${tab}` : closed ? "Show code" : "Hide code"}
                   </Button>
                 </div>
               </header>
-              <div className={cn("workspace grid min-h-0 flex-1", showFiles ? "md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]" : "grid-cols-1")}>
+              <div className={cn(
+                "workspace relative grid min-h-0 flex-1 md:grid-cols-[var(--left-width)_minmax(0,1fr)]",
+                // Sizes: see ResizeHandle. Closed panes have no width; while dragging the line can go anywhere.
+                closed === "left" ? "[--left-width:0%] md:[&>.pane]:invisible"
+                  : closed === "code" ? "[--left-width:100%]"
+                  : "[--left-width:clamp(min(280px,45%),var(--split,52%),100%-min(180px,35%))]",
+                "data-[dragging]:[--left-width:var(--split)] [&[data-dragging]>.file-panel>*]:min-w-[var(--min-code)] [&[data-dragging]>.pane>*]:min-w-[var(--min-left)]",
+                "[&>.file-panel]:overflow-hidden [&>.pane]:overflow-hidden",
+              )}>
                 {/* Chat stays mounted while another tab is shown, so a running answer is not cancelled. */}
                 <div className="pane flex min-h-0 min-w-0 flex-col border-r border-fg/[0.06]" hidden={tab !== "chat"}>
                   {chatId && (
@@ -418,9 +431,10 @@ function Workspace({ user }: { user: User }) {
                     <SchemaPanel key={repo.id} repoId={repo.id} onOpen={openFile} onAsk={(t) => askInChat(t, "sql")} />
                   </div>
                 )}
-                {showFiles && (
+                {closed !== "code" && (
                   <FileViewer repoId={repo.id} files={tree.data ?? []} target={target} onOpen={setTarget} onBack={closeFile} />
                 )}
+                <ResizeHandle closed={closed} onClosed={setClosed} />
               </div>
             </>
           )}
@@ -430,10 +444,11 @@ function Workspace({ user }: { user: User }) {
   );
 }
 
-function TabLink({ to, icon, label }: { to: string; icon: React.ReactNode; label: string }) {
+function TabLink({ to, icon, label, onClick }: { to: string; icon: React.ReactNode; label: string; onClick: () => void }) {
   return (
     <NavLink
       to={to}
+      onClick={onClick}
       className={({ isActive }) =>
         cn(
           "inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[13px] font-medium transition-all [&_svg]:size-4",
