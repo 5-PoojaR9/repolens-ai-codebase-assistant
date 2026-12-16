@@ -305,19 +305,18 @@ function ExecutionBanner({ repo }: { repo: Repo }) {
         {!confirming ? (
           <div className="flex flex-wrap items-center gap-2">
             <FlaskConical className="h-4 w-4 text-primary" />
-            <span>Tests are generated but <strong>not run</strong> for this repository.</span>
-            <Button variant="outline" size="xs" onClick={() => setConfirming(true)}>Enable test execution…</Button>
+            <span>Tests are written but <strong>not run</strong> for this project.</span>
+            <Button variant="outline" size="xs" onClick={() => setConfirming(true)}>Run them too…</Button>
           </div>
         ) : (
           <div className="exec-confirm space-y-2">
             <p>
-              <strong>Running tests executes this repository's code on your computer.</strong> It runs in a separate copy with its
-              own Python environment, a time limit and no access to your API keys, but it is not a full sandbox. Only enable this for
-              code you trust.
+              <strong>Run the tests on this computer?</strong> They run on a copy of your project. Harmful code could still reach
+              other files here, so only say yes for code you trust.
             </p>
             <div className="flex gap-2">
               <Button size="xs" className="primary" disabled={toggle.isPending} onClick={() => toggle.mutate(true)}>
-                I trust this code, enable
+                Yes, run tests
               </Button>
               <Button variant="outline" size="xs" onClick={() => setConfirming(false)}>Cancel</Button>
             </div>
@@ -341,7 +340,7 @@ function ExecutionBanner({ repo }: { repo: Repo }) {
       {(!env || env.status === "ready") && (
         <>
           <FlaskConical className="h-4 w-4 text-primary" />
-          <span>Test execution is on: generated tests are run, and fixed if the test (not the code) is wrong.
+          <span>Tests are run after they are written, and fixed if the test (not your code) is wrong.
             {env?.message && env.message !== "Ready" && ` ${env.message}`}</span>
         </>
       )}
