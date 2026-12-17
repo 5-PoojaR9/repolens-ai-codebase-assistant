@@ -112,14 +112,44 @@ def test_what_matters_first_then_the_rest(project, monkeypatch):
     assert "Found no more bugs." in answer
     assert "### app/auth.py" not in "\n".join(rest.shown)                        # read already
     assert len(names_in(rest)) == 400 and all_read(answer)
-    changed = project[0].source_dir(project[1]["id"]) / "app" / "colors.py"
-    again = Reviewer()
-    answer, _ = ask(project, again, ALL)
-    assert all_read(answer) and "Found 1 bug." in answer and len(names_in(again)) == 400
-    changed.write_text("RED = 2\n")                                              # only this file is read again
-    only = Reviewer()
-    ask(project, only, ALL)
+
+
+def test_same_code_gives_the_same_report(project):
+    """An AI answers differently each time, so unchanged code is not read again."""
+    first, _ = ask(project, Reviewer(), ALL)
+
+    class Moody(Reviewer):              # would report something else this time
+        def complete(self, system, user):
+            return super().complete(system, user).replace("SQL injection in login", "Something else")
+
+    again = Moody()
+    answer, events = ask(project, again)
+    assert not again.shown and "saved result" in answer and "Found 1 bug." in answer and all_read(answer)
+    assert "### SQL injection in login" in answer and "✅" in answer
+    assert not any(e["type"] == "findings_added" for e in events)
+
+    colors = project[0].source_dir(project[1]["id"]) / "app" / "colors.py"
+    colors.write_text("RED = 2\n")                                    # only this file is read again
+    only = Moody()
+    answer, _ = ask(project, only)
     assert len(only.shown) == 1 and "RED = 2" in only.shown[0] and not names_in(only)
+    assert "saved result" not in answer and "Found 1 bug." in answer and "SQL injection in login" in answer
+
+    (colors.parent / "auth.py").write_text("def login(db, name):\n    return None\n")   # fixed: the bug is gone
+    answer, _ = ask(project, Reviewer())
+    assert "Found no bugs." in answer and "SQL injection" not in answer
+
+    asked = Reviewer()
+    answer, _ = ask(project, asked, "check again")
+    assert asked.shown and "saved result" not in answer
+
+
+def test_results_of_older_checks_are_not_used(project, monkeypatch):
+    ask(project, Reviewer(), ALL)
+    monkeypatch.setattr(rv, "CHECKS_VERSION", rv.CHECKS_VERSION + 1)
+    again = Reviewer()
+    ask(project, again, ALL)
+    assert len(names_in(again)) == 400
 
 
 def test_stop_and_continue(project):
@@ -222,15 +252,17 @@ def test_what_a_request_is_about(question, files):
 
 def test_scope_and_continue():
     q = lambda *texts: [Message("assistant" if n % 2 else "user", t) for n, t in enumerate(texts)]
-    assert review_request(q(ASK), FILES) == (FILES, "important")
-    assert review_request(q(ALL), FILES) == review_request(q("check everything"), FILES) == (FILES, "all")
+    assert review_request(q(ASK), FILES) == (FILES, "important", False)
+    assert review_request(q(ALL), FILES) == review_request(q("check everything"), FILES) == (FILES, "all", False)
     assert review_request(q("find bugs in all the files"), FILES)[1] == "all"
-    assert review_request(q("bugs in main.py"), FILES) == (["app/main.py"], "named")
+    assert review_request(q("bugs in main.py"), FILES) == (["app/main.py"], "named", False)
     part = f"... {MORE}"
-    assert review_request(q(ALL, part, "Continue"), FILES) == (FILES, "rest")
-    assert review_request(q(ALL, part, "Continue", part, "continue"), FILES) == (FILES, "rest")
-    assert review_request(q("bugs in main.py", part, "go on"), FILES) == (["app/main.py"], "named")
+    assert review_request(q(ALL, part, "Continue"), FILES) == (FILES, "rest", False)
+    assert review_request(q(ALL, part, "Continue", part, "continue"), FILES) == (FILES, "rest", False)
+    assert review_request(q("bugs in main.py", part, "go on"), FILES) == (["app/main.py"], "named", False)
     assert review_request(q(ASK, "All done.", "Continue"), FILES) is None
+    for text in ("check again", "Find the bugs again", "find bugs from scratch", "recheck the project"):
+        assert review_request(q(text), FILES) == (FILES, "important", True), text
 
 
 JAVA = {

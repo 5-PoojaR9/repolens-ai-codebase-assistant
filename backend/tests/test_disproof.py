@@ -82,6 +82,37 @@ def test_generators():
     assert check("yield 1", "Generator", say.format("other_all_steps"), src) is None
 
 
+CUSTOMER = """public class Customer {
+    private int id;
+    private String name;
+    private Vehicle vehicle;
+    public int getId() { return id; }
+}
+"""
+CONTROLLER = """public class VehicleController {
+    public ResponseEntity<Vehicle> update(@PathVariable int id, @RequestBody Vehicle changes) {
+        if (changes.getCustomer() != null) {
+            Customer customer = repo.findById(changes.getCustomer().getId()).orElse(null);
+"""
+
+
+def test_a_java_int_is_never_null():
+    def java(claim, controller=CONTROLLER, **more):
+        files = {"Customer.java": CUSTOMER.splitlines(), "VehicleController.java": controller.splitlines(),
+                 **{f"{k}.java": v.splitlines() for k, v in more.items()}}
+        return why_wrong("VehicleController.java", controller, 3, 3, "NullPointerRisk on Customer ID", claim, files)
+
+    real = ("Null ID is not checked before calling findById, which throws. If the client sends a Customer object with a "
+            "null id, findById(null) throws IllegalArgumentException, causing a 500 error.")     # reported for VSM
+    assert "Customer.java, line 2" in java(real) and "`int`" in java(real)
+    assert "never be null" in java("getId() returns null for a new customer.")
+    assert java("The name is null when it is left out.") is None
+    assert java("The id is null and the name is null.") is None            # one of them can be
+    assert java("The id is null.", Order="class Order {\n    private Long id;\n}") is None
+    assert java("The id is null.", CONTROLLER.replace("@PathVariable int id", "@RequestParam Integer id")) is None
+    assert java("A null pointer exception happens here.") is None
+
+
 class Model(ChatModel):
     def __init__(self, broken):
         super().__init__({"model": "big", "fallbacks": ["small"]})

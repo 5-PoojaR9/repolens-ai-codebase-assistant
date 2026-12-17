@@ -20,7 +20,8 @@ def why_wrong(path: str, source: str, line: int, end: int, title: str, claim: st
               files: dict[str, list[str]]) -> str | None:
     flagged = "\n".join(source.splitlines()[line - 1 : end][:5])
     return (path.endswith(".py") and _is_defined(source, flagged, title, claim)) or _is_guarded(flagged, claim) or (
-        path.endswith(".py") and _is_iterated(claim, files)) or None
+        path.endswith(".py") and _is_iterated(claim, files)) or (
+        path.endswith(".java") and _is_primitive(source, f"{title}. {claim}", files)) or None
 
 
 # ------------------------------------------------------------------ "X is not defined"
@@ -101,3 +102,37 @@ def _is_iterated(claim: str, files: dict[str, list[str]]) -> str | None:
             rel, i, _ = calls[0]
             return f"`{name}` is used correctly as a generator in {rel.rsplit('/', 1)[-1]}, line {i}."
     return None
+
+
+# ------------------------------------------------------------------ "the id may be null" (Java)
+_PRIMITIVE = {"int", "long", "double", "float", "boolean", "char", "byte", "short"}
+_JAVA_FIELD = re.compile(r"^\s*(?:(?:private|public|protected|static|final|volatile|transient)\s+)+([\w.]+(?:<.*>)?(?:\[\])*)\s+(\w+)\s*[;=]")
+_JAVA_GETTER = re.compile(r"^\s*(?:public|protected)\s+(?:final\s+)?([\w.]+(?:<.*>)?(?:\[\])*)\s+(?:get|is)([A-Z]\w*)\s*\(\s*\)")
+
+
+def _is_primitive(source: str, claim: str, files: dict[str, list[str]]) -> str | None:
+    """An int, long, boolean ... can never be null. Only when that is so for EVERY field with this name
+    and for every name that the claim calls null."""
+    none = r"null\b(?!\s+(?:pointer|check|value|safe))"
+    said = re.findall(r"([A-Za-z_]\w*)(?:\(\))?['\"`]*\s+(?:is|are|may be|might be|could be|can be|being|returns?|was)\s+null\b", claim)
+    said += re.findall(rf"\b{none}\s+['\"`]*([A-Za-z_]\w*)", claim, re.I)
+    names = {re.sub(r"^(?:get|is)(?=[A-Z])", "", w).lower() for w in said}
+    fields: dict[str, list[tuple[str, str, int]]] = {}
+    for rel, lines in files.items():
+        if rel.endswith(".java"):
+            for n, ln in enumerate(lines, 1):
+                if m := _JAVA_FIELD.match(ln) or _JAVA_GETTER.match(ln):
+                    fields.setdefault(m[2].lower(), []).append((m[1], rel, n))
+    names &= set(fields)           # other words are plain English
+    if not names:
+        return None
+    for name in names:
+        if any(kind not in _PRIMITIVE for kind, _, _ in fields[name]):
+            return None
+        # a parameter or local variable with this name may be an Integer
+        if any(kind not in _PRIMITIVE | {"return", "new", "else"} for kind in re.findall(
+                rf"\b([A-Za-z]\w*)(?:<[^>\n]*>)?\s+{name}\s*[,;=)]", source, re.I)):
+            return None
+    name = sorted(names)[0]
+    kind, rel, n = fields[name][0]
+    return f"`{name}` is declared as `{kind}` in {rel.rsplit('/', 1)[-1]}, line {n}, and a `{kind}` can never be null."

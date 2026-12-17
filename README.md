@@ -68,7 +68,9 @@ contain 98% of the expected facts, and every citation points at a real file and 
   rest. The answer starts with one line ("Read 3,594 of 12,423 lines. Found 2 bugs."), then the proven bugs; what
   could not be proven is folded up under "3 to check yourself". It saves every few parts, so *Stop* is safe. A large
   project can need more than one day of Groq's free limit.
-* **A program disproves what it can.** "X is not defined", "x may be None" when the same line checks it, and "this
+* **Same code, same report.** An AI answers a little differently each time, so the checked bugs are saved per file:
+  asking again reads only new or changed files and is otherwise instant. *Check again* starts from the beginning.
+* **A program disproves what it can.** "X is not defined", "x may be None" when the same line checks it, "the id may be null" for a Java `int`, and "this
   generator is never iterated" are decided without an AI (`services/disproof.py`). Only the main model may mark a
   bug as found in the code; when a smaller backup model had to check it, it says "not proven".
 * **Bug reports are checked before you see them, the same for every language.** AI reviewers guess,

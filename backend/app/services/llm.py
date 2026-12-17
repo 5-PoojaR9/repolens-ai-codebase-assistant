@@ -121,7 +121,8 @@ class ChatModel(ABC):
         ))
         self._demoted: dict[str, float] = {}
         self._last_error: Exception | None = None
-        self._here = threading.local()   # .best: this thread wants only the main model
+        # .best: this thread wants only the main model, .steady: as little randomness as possible
+        self._here = threading.local()
 
     DEMOTE_SECONDS = 600     # default: skip a failing model for 10 minutes
     MAX_WAIT_SECONDS = 180   # give up if no model recovers within this time
@@ -367,7 +368,8 @@ class OpenAICompatibleChat(ChatModel):
                 try:
                     kwargs = dict(
                         model=model, messages=messages,
-                        temperature=0.2 + 0.3 * (attempt + sample),  # vary sampling on retries
+                        temperature=(0.0 if getattr(self._here, "steady", False) else 0.2)
+                        + 0.3 * (attempt + sample),  # vary sampling on retries
                         extra_body=self._options_now(model) or None,
                         stream=True,
                     )
@@ -445,9 +447,13 @@ class OpenAICompatibleChat(ChatModel):
     def complete(self, system: str, user: str) -> str:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         content = ""
-        for item in self._stream_step(messages, None, None):
-            if item[0] == "done":
-                content = item[1]
+        self._here.steady = True   # these replies are data: the same question should get the same answer
+        try:
+            for item in self._stream_step(messages, None, None):
+                if item[0] == "done":
+                    content = item[1]
+        finally:
+            self._here.steady = False
         return content
 
     @staticmethod
@@ -521,7 +527,7 @@ class GeminiChat(ChatModel):
     def complete(self, system, user):
         from google.genai import types
 
-        config = types.GenerateContentConfig(system_instruction=system, temperature=0.1)
+        config = types.GenerateContentConfig(system_instruction=system, temperature=0.0)
         resp = self._with_fallback(
             lambda model: _gemini_retry(
                 lambda: self.client.models.generate_content(model=model, contents=user, config=config),

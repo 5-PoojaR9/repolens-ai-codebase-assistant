@@ -445,9 +445,10 @@ def run_chat(
         # A general "find the bugs": RepoLens goes through the code itself, part by part (review.py).
         # Questions about one bug are for the agent below.
         request = review_request(history, store.file_tree(meta["id"]))
-        if request and plan(store, meta["id"], *request)[1]:
-            yield from run_review(store, meta["id"], *request, provider, lambda answer, items: extract_ai_findings(
-                answer, provider, analysis, meta["id"], items))
+        if request and plan(store, meta["id"], *request)[0].files:
+            files, scope, fresh = request
+            yield from run_review(store, meta["id"], files, scope, provider, lambda answer, items: extract_ai_findings(
+                answer, provider, analysis, meta["id"], items), fresh)
             return
 
     def investigate() -> Iterator[dict]:

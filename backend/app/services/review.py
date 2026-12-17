@@ -9,7 +9,8 @@ then says the project is fine. So for a general request RepoLens goes through th
 * run_review: the AI reviews one part at a time and must quote a real line for every bug. After every
   few parts the bugs are checked and saved, and the report so far is shown, so Stop loses at most
   the last few parts
-* progress is saved per repository, so asking again continues with what was not read yet
+* progress is saved per repository with the bugs found, so asking again reads only files that are new
+  or changed. The same code gives the same report, although an AI never answers twice the same
 * coverage_note: how much was read, counted here and not claimed by the AI
 """
 from __future__ import annotations
@@ -38,6 +39,7 @@ PART_CHARS = 10_000      # code per request; with the instructions this fits the
 MAX_LINE = 300           # longer lines (data, minified code) are cut
 MAX_ISSUES_PER_PART = 6
 MAX_ISSUES_SHOWN = 40    # the rest is in the Findings tab; keeps the chat message a sendable size
+CHECKS_VERSION = 2       # raise this when the checks get better: saved results are then not used any more
 PARTS_PER_CHECK = 4      # after this many parts: check and save the bugs, show the report so far
 DAILY_LIMIT = "the AI's free limit for today is used up. You can continue later, at the latest tomorrow"
 WAIT_SECONDS = 45        # when the AI's free limit per minute is used up ...
@@ -54,6 +56,9 @@ _ASKS = re.compile(r"\b(?:bugs?|issues?|problems?|vulnerabilit\w+|errors?|mistak
 _CONTINUE = re.compile(r"^\W*(?:please |yes |ok |okay )*(?:continue|keep going|go on|next(?: files?| part)?|(?:do |read |review )?the rest)\W*$", re.I)
 _EVERYTHING = re.compile(r"\b(?:everything|whole|entire|complete(?:ly)?|full|every (?:single )?(?:file|line)"
                          r"|all (?:of )?(?:the |my |our )?(?:files|code|lines))\b", re.I)
+_AGAIN = re.compile(r"\b(?:again|afresh|fresh|from scratch|re-?(?:check|scan|read|do))\b", re.I)
+_CHECK_AGAIN = re.compile(r"^\W*(?:please )?(?:(?:check|scan|review|read|do)(?: it| this| that| everything| the (?:code|project))?"
+                          r" (?:again|from scratch)|re-?(?:check|scan)(?: it| this| the (?:code|project))?)\W*$", re.I)
 _FOLLOW_UP = re.compile(
     r"\b(?:earlier|previous\w*|reported|scanner|flagged|false.?positive|explain|why|how (?:do|can|to)|what (?:does|is)|is (?:this|it|that)|"
     r"(?:this|that|these|those) (?:bugs?|issues?|problems?|errors?|findings?|one)|fix (?:it|this|that|them)|"
@@ -67,11 +72,11 @@ _GENERAL = set("""find check look search review scan audit detect show list tell
  security secure performance critical high serious major severe important real possible potential whole entire full
  complete project projects repo repository code codebase app application program website site system source every
  everything it through thoroughly carefully deeply line by some have has does do i want need what which wrong report
- hidden logic crash crashes fix fixes them if hey hi just out from here inside""".split())
+ hidden logic crash crashes fix fixes them if hey hi just out from here inside scratch fresh afresh""".split())
 
 
-def review_request(messages: list, files: list[str]) -> tuple[list[str], str] | None:
-    """(files, scope) when the chat asks for a review, else None. Scope: "important" (the normal
+def review_request(messages: list, files: list[str]) -> tuple[list[str], str, bool] | None:
+    """(files, scope, forget the saved results) when the chat asks for a review, else None. Scope: "important" (the normal
     choice), "all", or "named" for one file or folder. After an unfinished report, "Continue" reads all
     that is left ("rest"), or the rest of the named files."""
     users = [m.content for m in messages if m.role == "user"]
@@ -83,13 +88,16 @@ def review_request(messages: list, files: list[str]) -> tuple[list[str], str] | 
     wanted = requested_files(question, files)
     if not wanted:
         return None
-    return wanted, "named" if len(wanted) < len(files) else "rest" if more else "all" if _EVERYTHING.search(question) else "important"
+    return wanted, "named" if len(wanted) < len(files) else "rest" if more else "all" if _EVERYTHING.search(question) else "important", (
+        not more and bool(_AGAIN.search(question)))
 
 
 def requested_files(question: str, files: list[str]) -> list[str] | None:
     """The files a "find the bugs" request is about: all of them, or the named file, folder or
     subject. None when it is something else, like a question about one issue: the agent takes those."""
     q = (question or "").strip()
+    if _CHECK_AGAIN.match(q):
+        return files
     if not q or len(q) > 250 or "```" in q or _FOLLOW_UP.search(q):
         return None
     named = _FILE_NAME.findall(q)
@@ -185,7 +193,7 @@ class Review:
     total: int = 0                                                 # parts to read in this run
     done: int = 0
     stopped: str = ""                                              # why it ended early
-    restarted: bool = False
+    saved: list[dict] = field(default_factory=list)                # bugs of unchanged files, from earlier runs
 
 
 def split_file(path: str, source: str, first: int = 1) -> list[Segment]:
@@ -228,30 +236,44 @@ def _progress_file(store: RepoStore, repo_id: str):
 
 
 def _load_progress(store: RepoStore, repo_id: str) -> dict:
+    """{path: {"digest", "read_to", "bugs": [issue with "state" and "reason"]}}"""
     try:
-        return json.loads(_progress_file(store, repo_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        saved = json.loads(_progress_file(store, repo_id).read_text(encoding="utf-8"))
+        return saved["files"] if saved.get("version") == CHECKS_VERSION else {}
+    except (OSError, ValueError, KeyError, AttributeError):
         return {}
+
+
+def _save_progress(store: RepoStore, repo_id: str, progress: dict) -> None:
+    _progress_file(store, repo_id).write_text(json.dumps({"version": CHECKS_VERSION, "files": progress}), encoding="utf-8")
 
 
 def _digest(source: str) -> str:
     return hashlib.sha1(source.encode("utf-8", "replace")).hexdigest()
 
 
-def plan(store: RepoStore, repo_id: str, wanted: list[str], scope: str = "all"
+def plan(store: RepoStore, repo_id: str, wanted: list[str], scope: str = "all", fresh: bool = False
          ) -> tuple[Review, list[list[Segment]], dict, dict]:
-    """(empty review, the parts still to read, saved progress, file -> digest)"""
+    """(review with the saved bugs, the parts still to read, saved progress, file -> digest)"""
     everything = rank_files(store, repo_id, wanted)
     ranked = choose(everything, scope)
     progress = _load_progress(store, repo_id)
     digests = {rel: _digest(src) for rel, src in everything}
     done = {rel: p["read_to"] for rel, p in progress.items() if digests.get(rel) == p.get("digest")}
     review = Review(scope=scope, files={rel: len(src.splitlines()) for rel, src in ranked})
-    if review.files and all(done.get(rel, 0) >= n for rel, n in review.files.items()):
-        review.restarted = True      # all of it was read: start again
-        for rel in review.files:
+    if fresh:
+        for rel in digests:
             progress.pop(rel, None)
             done.pop(rel, None)
+    titles: set[str] = set()
+    for i in (i for rel in digests if rel in done for i in progress[rel].get("bugs", [])):
+        if i["title"].lower() in titles:
+            i = {**i, "title": f"{i['title']} ({i['path'].rsplit('/', 1)[-1]}, line {i['start_line']})"}
+        titles.add(i["title"].lower())
+        review.saved.append(i)
+    if scope != "rest":              # "Continue" shows only what is new
+        review.items = list(review.saved)
+        review.checked = [{k: i[k] for k in ("title", "state", "reason")} for i in review.saved]
     review.before = {rel: min(done.get(rel, 0), n) for rel, n in review.files.items()}
     sizes = {rel: len(src.splitlines()) for rel, src in everything}
     review.all_lines = sum(sizes.values())
@@ -335,29 +357,33 @@ def _is_rate_limit(e: Exception) -> bool:
 
 
 def run_review(store: RepoStore, repo_id: str, wanted: list[str], scope: str, provider: LLMProvider,
-               check: Callable[[str, list[dict]], dict]) -> Iterator[dict]:
+               check: Callable[[str, list[dict]], dict], fresh: bool = False) -> Iterator[dict]:
     """Reads all parts one after another and yields events for the UI. `check` compares new bugs with
     the code and saves them. Every few parts the report so far goes out as an "answer" event."""
-    review, parts, progress, digests = plan(store, repo_id, wanted, scope)
-    sources = {rel: store.read_text(repo_id, rel) for rel in {s.path for p in parts for s in p}}
+    review, parts, progress, digests = plan(store, repo_id, wanted, scope, fresh)
+    sources = {rel: store.read_text(repo_id, rel)
+               for rel in {s.path for p in parts for s in p} | {i["path"] for i in review.saved}}
     note = role_note(store, repo_id) or ""
     secrets = possible_secrets(store, repo_id) if scope != "rest" else []   # they were in the first report
     totals = {"added": [], "duplicates": [], "rejected": []}
-    seen: list[dict] = []          # findings already reported in this run
+    known = {i["path"] for i in review.saved}
+    seen = [f for i in review.saved if (f := _ai_candidate_to_finding(i, known, store, repo_id))]   # reported already
     new: list[dict] = []           # bugs of the parts since the last check
     unsaved: list[list[Segment]] = []
 
     def finish_batch() -> Iterator[dict]:
-        fresh = _without_repeats(new, seen, review, store, repo_id)
-        failed = False
-        if fresh:
+        found = _without_repeats(new, seen, review, store, repo_id)
+        failed, verdicts = False, {}
+        if found:
             yield {"type": "tool_call", "name": "check_review", "args": {}}
-            outcome = check(write_answer(fresh, sources), fresh)
+            outcome = check(write_answer(found, sources), found)
             failed = outcome["failed"]
             yield {"type": "tool_result", "name": "check_review", "preview": "could not be checked" if failed else "checked"}
-            review.items += fresh
-            review.checked += outcome["checked"] or [
-                {"title": i["title"], "state": "unproven", "reason": "the check could not run"} for i in fresh]
+            review.items += found
+            checked = outcome["checked"] or [
+                {"title": i["title"], "state": "unproven", "reason": "the check could not run"} for i in found]
+            review.checked += checked
+            verdicts = {c["title"]: c for c in checked if c["state"] != "wrong"}
             for k in totals:
                 totals[k] += outcome[k]
         if failed:
@@ -367,8 +393,14 @@ def run_review(store: RepoStore, repo_id: str, wanted: list[str], scope: str, pr
             review.read = review.read[: len(review.read) - sum(map(len, unsaved))]
         else:                      # only now: a part counts as read when its bugs are saved
             for s in (s for p in unsaved for s in p):
-                progress[s.path] = {"digest": digests[s.path], "read_to": s.end}
-            _progress_file(store, repo_id).write_text(json.dumps(progress), encoding="utf-8")
+                entry = progress.get(s.path) or {}
+                if entry.get("digest") != digests[s.path]:
+                    entry = progress[s.path] = {"digest": digests[s.path], "bugs": []}
+                entry["read_to"] = s.end
+            for i in found:
+                if c := verdicts.get(i["title"]):
+                    progress[i["path"]]["bugs"].append({**i, "state": c["state"], "reason": c["reason"]})
+            _save_progress(store, repo_id, progress)
         new.clear()
         unsaved.clear()
         yield {"type": "answer", "content": report(review, sources, secrets)}
@@ -389,7 +421,8 @@ def run_review(store: RepoStore, repo_id: str, wanted: list[str], scope: str, pr
         issues, waits, replies = None, 0, 0
         while issues is None and replies < 2 and not review.stopped:
             try:
-                issues = _read_issues(provider.complete(REVIEW_SYSTEM, prompt))
+                issues = _read_issues(provider.complete(
+                    REVIEW_SYSTEM, prompt + ("\n\nReturn ONLY the JSON array." if replies else "")))
                 replies += 1           # an unreadable reply is asked for once more
             except Exception as e:
                 if is_daily_limit(e) or not _is_rate_limit(e) or waits == MAX_WAITS:
@@ -502,10 +535,12 @@ def report(review: Review, sources: dict[str, str], secrets: list[str] = []) -> 
 def summary(review: Review, bugs: int, unsure: int) -> str:
     """The line on top. How much was read is counted, not claimed."""
     so_far = review.all_before + sum(s.end - s.start + 1 for s in review.read)
-    more = " more" if review.all_before and not review.restarted else ""
+    more = " more" if review.scope == "rest" and review.all_before else ""
     text = (f"> **Read {so_far:,} of {review.all_lines:,} lines. Found {bugs or 'no'}{more} bug{'s' * (bugs != 1)}.**"
             + (f" {unsure} to check yourself." if unsure else "")
             + (" Earlier bugs are in the Findings tab." if more else ""))
+    if not review.total:
+        text += "\n>\n> The code has not changed, so this is the saved result. Write *check again* for a new check."
     if review.stopped:
         text += f"\n>\n> ⚠️ It stopped early because {review.stopped}."
     return text + (f"\n\n{CONTINUE_HINT}" if so_far < review.all_lines else "")
