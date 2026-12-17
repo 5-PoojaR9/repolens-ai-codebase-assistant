@@ -91,6 +91,9 @@ contain 98% of the expected facts, and every citation points at a real file and 
   there is one, the closest real name. This is a plain search, not another AI, and it stays quiet when it
   can't be sure (library names, inherited methods, code blocks): no false alarms on 1,630 real names from
   four test repositories.
+* **Project questions start from facts.** For "what does this project do?", a program first collects what
+  the README says, the libraries, the URLs and the real code files (`services/overview.py`), and the AI
+  describes the project from those. Invented folders are marked with a ⚠️ too.
 * **Light and dark mode** for all four colour themes, remembered in the browser.
 * **Tests that are actually run.** In Tests mode the agent writes a pytest file, runs it with
   coverage through a `run_tests` tool, reads the failures, and decides for each one whether
@@ -160,7 +163,7 @@ contain 98% of the expected facts, and every citation points at a real file and 
   SameSite=Lax cookie, and only its SHA-256 hash is stored. Changing your password logs out
   your other sessions, and deleting your account deletes all your repositories. **Forgot password?** on the login page creates a one-time reset link (valid 30 minutes; only its hash is stored). It is emailed when SMTP is set up in `.env`, otherwise printed in the backend terminal. The reply is the same for unknown emails, so it can't be used to find out who has an account, and using the link logs out every other session.
   **Email verification:** a new account can't sign in until its owner types the 6-digit code
-  emailed to them, which proves the inbox is real and theirs. The code works for 30 seconds,
+  emailed to them, which proves the inbox is real and theirs. The code works for 90 seconds,
   allows 5 wrong tries and is stored only as a hash; at most 5 codes per account every
   15 minutes. Changing the email asks for a code again at the next sign-in, a reset link also
   counts as proof, and an unverified sign-up can't block the real owner of that address.

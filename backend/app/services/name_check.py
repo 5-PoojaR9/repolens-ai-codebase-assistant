@@ -19,6 +19,7 @@ _MEMBER = re.compile(r"^([A-Za-z_]\w*)\.([A-Za-z_]\w*)(?:\(.*\))?$")     # UserS
 _CALL = re.compile(r"^([A-Za-z_]\w*)\(.*\)$")                            # delete_user(...)
 _PLACED = re.compile(r"^((?:[\w.@-]+/)+[\w.-]+\.\w+)::?([A-Za-z_][\w.]*(?:\(.*\))?)$")
 _FILE = re.compile(r"^((?:[\w.@-]+/)+[\w.-]+\.\w+)(?::\d+(?:[-\u2010-\u2013]\d+)?)?$")  # app/auth.py:10-20
+_FOLDER = re.compile(r"^((?:[\w.@-]+/)+)(?:\*[\w.*]*)?$")     # app/routes/ or app/routes/*.py
 _IDEA = re.compile(r"\b(?:add|adding|create|creating|introduce|implement|write|define|rename|should|could|would|"
                    r"recommend\w*|suggest\w*|consider|instead|propose\w*|new|for example|such as|like|"
                    r"missing|no|not|never|doesn't|don't|isn't|without)\b", re.I)
@@ -111,10 +112,22 @@ class _Code:
             return False, None
         return True, None
 
+    def wrong_folder(self, path: str) -> tuple[bool, str | None]:
+        parts = path.strip("/").split("/")
+        folder = "/".join(parts)
+        if len(parts) < 2 or set(parts) & IGNORED_DIRS or any(
+                f.startswith(folder + "/") or f"/{folder}/" in f for f in self.files):
+            return False, None
+        target = (self.root / folder).resolve()
+        if not target.is_relative_to(self.root.resolve()) or target.exists():
+            return False, None
+        # Only when it is said to be inside a folder that is really ours.
+        return any(f.startswith(parts[0] + "/") for f in self.files), None
+
     def wrong_file(self, path: str) -> tuple[bool, str | None]:
         parts = path.split("/")
         ext = "." + parts[-1].rsplit(".", 1)[-1].lower()
-        if ext not in EXT_LANGUAGE or set(parts) & IGNORED_DIRS or path.startswith(("http", "www.")):
+        if ext not in EXT_LANGUAGE or set(parts) & IGNORED_DIRS or path.startswith(("http", "www.")) or "..." in parts:
             return False, None
         if any(f == path or f.endswith("/" + path) for f in self.files):
             return False, None
@@ -147,7 +160,8 @@ def unknown_names(answer: str, store: RepoStore, repo_id: str) -> list[tuple[str
             member, call, file = _MEMBER.match(name), _CALL.match(name), _FILE.match(name)
             if member and "." + member[2].lower() in EXT_LANGUAGE:   # SecurityConfig.java is a file
                 continue
-            if not (member or call or file or placed):
+            folder = _FOLDER.match(text)
+            if not (member or call or file or placed or folder):
                 continue
             own = member[2] if member else call[1] if call else name
             if re.search(rf"\b(?:def|function|func|fn|class|const|let|var|void|static|public)\s+(?:\w+\s+)?{re.escape(own)}\b", examples):
@@ -162,6 +176,8 @@ def unknown_names(answer: str, store: RepoStore, repo_id: str) -> list[tuple[str
                 wrong, near = code.wrong_place(placed[1], name)
             elif file:
                 wrong, near = code.wrong_file(file[1])
+            elif folder:
+                wrong, near = code.wrong_folder(folder[1])
             elif member:
                 wrong, near = code.wrong_member(member[1], member[2])
             else:

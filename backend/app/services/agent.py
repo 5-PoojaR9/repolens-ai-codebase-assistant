@@ -16,6 +16,7 @@ from app.services.llm import LLMProvider, Message, ToolSpec, is_daily_limit
 from app.services.name_check import mark_unknown_names, unknown_names
 from app.services.disproof import why_wrong
 from app.services.elsewhere import Elsewhere
+from app.services.overview import is_overview_question, project_facts
 from app.services.review import plan, review_request, run_review
 from app.services.review_check import (
     claim_text, code_for_claim, facts_for_claim, is_style_only, mark_review, missed_issues, only_if_changed,
@@ -439,6 +440,8 @@ def run_chat(
         note = role_note(store, meta["id"])  # one line: which login roles really exist
         if note:
             system += "\n\n" + note
+    if mode in ("ask", "explain") and is_overview_question(history, meta["name"]):
+        system += "\n\n" + project_facts(store, meta["id"])
     validated: dict[str, dict] = {}  # normalised SQL -> result, for queries the agent validated
 
     if mode == "bugs" and analysis is not None:

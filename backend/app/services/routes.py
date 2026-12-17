@@ -10,7 +10,9 @@ FastAPI, Django (Python), Express-style routers (JS/TS).
 """
 from __future__ import annotations
 
+import io
 import re
+import tokenize
 from dataclasses import dataclass
 
 from app.services.repo_store import RepoStore
@@ -297,6 +299,32 @@ def role_note(store: RepoStore, repo_id: str) -> str:
             "Customer may just be records managed by staff.")
 
 
+# The "role" of a chat message (user, assistant, ...) has nothing to do with logins.
+_CHAT_ROLE = re.compile(r"[\"'](?:assistant|system|tool)[\"']|\brole\b\W{1,8}[\"']user[\"']")
+
+
+def _without_strings(lines: list[str]) -> list[tuple[str, str]]:
+    """Per Python line: (the code without any strings, the code with only short ones like "ADMIN")."""
+    code, short = list(lines), list(lines)
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO("\n".join(lines) + "\n").readline))
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        return list(zip(code, short))
+
+    def blank(target: list[str], a: tuple[int, int], b: tuple[int, int]) -> None:
+        for row in range(a[0], b[0] + 1):
+            ln = target[row - 1]
+            lo, hi = a[1] if row == a[0] else 0, b[1] if row == b[0] else len(ln)
+            target[row - 1] = ln[:lo] + " " * (hi - lo) + ln[hi:]
+
+    for t in tokens:
+        if t.type == tokenize.COMMENT or t.type == tokenize.STRING or tokenize.tok_name[t.type] == "FSTRING_MIDDLE":
+            blank(code, t.start, t.end)
+            if t.type == tokenize.COMMENT or t.start[0] != t.end[0] or len(t.string) > 40 or t.string[:1] in "rR":
+                blank(short, t.start, t.end)
+    return list(zip(code, short))
+
+
 def _scan_access(store: RepoStore, repo_id: str) -> tuple[list, list]:
     rules: list[tuple[str, int, str]] = []
     roles: list[tuple[str, int, str]] = []
@@ -307,9 +335,19 @@ def _scan_access(store: RepoStore, repo_id: str) -> tuple[list, list]:
             lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        no_texts = _without_strings(lines) if full.suffix.lower() == ".py" else None
         for n, line in enumerate(lines, 1):
             text = line.strip()
             if not text or text.startswith(("//", "#", "*", "/*", "import ", "from ")):
+                continue
+            if no_texts is not None:   # what a Python string or docstring TALKS about is no rule
+                code, short = no_texts[n - 1]
+                if _ACCESS_RULE.search(code):
+                    rules.append((rel, n, short.strip()[:160]))
+                elif _ROLE_LINE.search(short) and not _CHAT_ROLE.search(short):
+                    roles.append((rel, n, short.strip()[:160]))
+                continue
+            if _CHAT_ROLE.search(text):
                 continue
             if _ACCESS_RULE.search(text):
                 rules.append((rel, n, text[:160]))
