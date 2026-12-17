@@ -272,6 +272,9 @@ function FindingsNote({ info, onOpen }: { info: NonNullable<Turn["findingsAdded"
   );
 }
 
+/** Only Python tests can be run (backend: testrunner.can_run_tests). */
+const hasPython = (repo: Repo) => !Object.keys(repo.languages ?? {}).length || "python" in repo.languages;
+
 /** Opt-in for running the repository's code, shown in Tests mode. */
 function ExecutionBanner({ repo }: { repo: Repo }) {
   const refresh = useRefresh();
@@ -286,6 +289,15 @@ function ExecutionBanner({ repo }: { repo: Repo }) {
   const env = repo.test_env;
   const error = toggle.error ? <Alert variant="destructive" className="mt-2">{(toggle.error as Error).message}</Alert> : null;
   const executionAllowed = useHealth().data?.code_execution !== false;
+
+  if (!hasPython(repo)) {
+    return (
+      <div className="exec-banner mb-2 flex flex-wrap items-center gap-2 rounded-lg border bg-secondary/60 px-3 py-2 text-[13px]">
+        <FlaskConical className="h-4 w-4 text-primary" />
+        <span>Tests are written but <strong>not run</strong>. Running them works only for Python projects.</span>
+      </div>
+    );
+  }
 
   if (!executionAllowed) {
     return (
@@ -482,7 +494,9 @@ export default function ChatPanel({
 
   const last = turns[turns.length - 1];
   const canContinue = !busy && last?.mode === "bugs" && last.content.includes(CONTINUE_HINT);
-  const current = MODES.find((m) => m.id === mode)!;
+  const modes = hasPython(repo) ? MODES : MODES.map((m) => m.id !== "tests" ? m
+    : { ...m, hint: "Generate unit tests", examples: ["Write unit tests for the core business logic"] });
+  const current = modes.find((m) => m.id === mode)!;
   const modeLabel = (m?: Mode) => MODES.find((x) => x.id === m)?.label;
 
   return (
@@ -501,7 +515,7 @@ export default function ChatPanel({
               Every answer is researched in the source code and cites the exact lines it relies on.
             </p>
             <div className="examples mt-7 grid gap-2.5 text-left sm:grid-cols-2">
-              {MODES.map((m) => {
+              {modes.map((m) => {
                 const Icon = MODE_ICON[m.id];
                 return (
                   <button
@@ -639,7 +653,7 @@ export default function ChatPanel({
           />
           <div className="flex items-center gap-2 px-1 pt-1">
             <div className="modes flex min-w-0 flex-1 flex-wrap items-center gap-1">
-              {MODES.map((m) => {
+              {modes.map((m) => {
                 const Icon = MODE_ICON[m.id];
                 return (
                   <button

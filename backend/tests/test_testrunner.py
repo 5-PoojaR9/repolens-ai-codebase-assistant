@@ -140,3 +140,23 @@ def test_agent_tool_emits_ui_event(repo):
     assert out.startswith("ALL TESTS PASSED")
     assert tools.events and tools.events[0]["type"] == "test_run"
     assert tools.events[0]["run"]["counts"]["passed"] == 3
+
+
+def test_only_python_projects_can_run_tests(tmp_path, monkeypatch):
+    """A Java project must not offer to run tests, and gets instructions to write Java ones."""
+    from app.services import repo_store as rs
+    from app.services.agent import build_system_prompt
+    from app.services.testrunner import ExecutionDisabled, TestRunner, can_run_tests
+
+    java = {"java": 34, "html": 18}
+    assert not can_run_tests({"languages": java})
+    assert can_run_tests({"languages": {"java": 3, "python": 1}}) and can_run_tests({})
+    monkeypatch.setattr(rs.settings, "data_dir", tmp_path)
+    store = rs.RepoStore(tmp_path)
+    meta = store.create("shop", "zip", "shop.zip")
+    meta = store.update(meta["id"], status="ready", allow_execution=True, languages=java)   # enabled earlier
+    with pytest.raises(ExecutionDisabled, match="Only Python"):
+        TestRunner(store).run(meta["id"], "tests/test_x.py", "def test_x(): pass")
+    prompt = build_system_prompt(meta, ["src/App.java"], "tests")
+    assert "JUnit" in prompt and "Python/pytest" not in prompt
+    assert "Python/pytest" in build_system_prompt({**meta, "languages": {"python": 2}}, ["app.py"], "tests")

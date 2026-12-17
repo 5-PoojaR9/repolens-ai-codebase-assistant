@@ -97,6 +97,8 @@ contain 98% of the expected facts, and every citation points at a real file and 
   per test with tracebacks, coverage % with untested lines highlighted in the code viewer,
   every attempt, and Copy, Download and Run again buttons. On the demo repo it proved a SQL
   injection and a `NameError` with failing tests, in about 19 seconds.
+* **Tests are run only for projects with Python code** (pytest). For other languages, tests are written in the
+  project's own language (for Java: JUnit) and clearly marked as not run.
 * **Opt-in, isolated execution.** Running tests executes the repo's code, so it is **off until
   you confirm, per repo**. Each repo gets its own virtualenv (pytest, coverage, and the
   dependencies declared in `requirements.txt` or `pyproject.toml`, without running `setup.py`).

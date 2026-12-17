@@ -27,7 +27,7 @@ from app.services.bounces import delivery_status
 from app.services.mailer import send_password_reset, send_verification_code
 from app.services.sqlschema import SchemaManager, validate_sql
 from app.services.sync import sync_repo
-from app.services.testrunner import ExecutionDisabled, TestRunner
+from app.services.testrunner import ExecutionDisabled, TestRunner, can_run_tests
 from app.services.indexer import IndexManager
 from app.services.llm import (
     LLMConfigError, Message, active_models, chat_configured, describe_error, get_provider,
@@ -608,6 +608,8 @@ def set_test_execution(repo_id: str, req: TestExecutionRequest, user: dict = Dep
         raise HTTPException(409, "Repository is not ready")
     if req.enabled and not settings.code_execution_enabled:
         raise HTTPException(403, "Running tests is turned off on this server (public demo).")
+    if req.enabled and not can_run_tests(meta):
+        raise HTTPException(400, "Only Python tests can be run, and this project has no Python code.")
     meta = store.update(repo_id, allow_execution=req.enabled)
     env_status = (meta.get("test_env") or {}).get("status")
     if req.enabled and env_status not in ("ready", "creating"):

@@ -27,7 +27,7 @@ from app.services.routes import (
     ACCESS_QUESTION, access_overview, find_routes, role_note, routes_for_agent,
 )
 from app.services.sqlschema import SchemaManager, schema_for_agent, validate_sql, validation_for_agent
-from app.services.testrunner import ExecutionDisabled, TestRunner
+from app.services.testrunner import ExecutionDisabled, TestRunner, can_run_tests
 from app.services.testrunner import format_for_agent as format_tests_for_agent
 
 log = logging.getLogger(__name__)
@@ -155,6 +155,18 @@ created (registration/sign-up code) to see which roles can exist. Describe what 
 handlers you read; never add capabilities you did not see in the code. Also say who does NOT \
 have an account or role if the code shows it (e.g. records managed by staff, not self-registered).
 """
+
+# Tests mode for a project without Python code: only pytest can be run.
+TESTS_NOT_RUN = """
+Task mode: UNIT TESTS. They can NOT be run here, so never call run_tests and never say that they passed.
+1. Read the target code (read_file). Check existing tests and the build file (pom.xml, build.gradle, \
+package.json, go.mod, ...) for the test framework.
+2. Write ONE complete test file in the project's MAIN programming language, never in Python. Use the framework \
+you found, else the usual one (Java: JUnit 5 with Mockito, JavaScript/TypeScript: Jest, C#: xUnit, Go: testing, \
+C++: GoogleTest). Cover normal cases, edge cases and error paths. Only test functions and classes you have SEEN \
+in the code; never invent APIs. Mock databases and network.
+3. Final answer: the path where the file belongs, the complete file in ONE code block, the command that runs it, \
+and dependencies the build file does not have yet. Say that the tests have not been run."""
 
 MODE_PROMPTS = {
     "ask": "",
@@ -402,6 +414,8 @@ def build_system_prompt(meta: dict, files: list[str], mode: str) -> str:
         name=meta["name"], file_count=meta.get("file_count", len(files)),
         languages=langs or "unknown", layout=_layout(files), tool_names=TOOL_NAMES,
     )
+    if mode == "tests" and not can_run_tests(meta):
+        return prompt + TESTS_NOT_RUN
     return prompt + MODE_PROMPTS.get(mode, "")
 
 

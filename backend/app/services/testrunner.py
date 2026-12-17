@@ -43,6 +43,12 @@ class ExecutionDisabled(Exception):
     pass
 
 
+def can_run_tests(meta: dict) -> bool:
+    """Only pytest is supported, so the project needs Python code (unknown languages: try)."""
+    languages = meta.get("languages")
+    return not languages or "python" in languages
+
+
 def _make_writable_and_retry(func, path, _exc):
     os.chmod(path, 0o700)
     func(path)
@@ -252,6 +258,8 @@ class TestRunner:
                 "Running tests is turned off on this server (CODE_EXECUTION_ENABLED=false). "
                 "Generate the tests and run them yourself.")
         meta = self.store.get(repo_id) or {}
+        if not can_run_tests(meta):
+            raise ExecutionDisabled("Only Python tests can be run, and this project has no Python code.")
         if not meta.get("allow_execution"):
             raise ExecutionDisabled(
                 "Test execution is disabled for this repository. The user must enable it "
