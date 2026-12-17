@@ -127,13 +127,13 @@ export default function Sidebar({ repoId, repo, user, chatId, draftTitle, onOpen
         })}
       </ul>
 
-      <div className="user-strip m-3 flex items-center gap-2.5 rounded-xl border border-fg/[0.06] bg-fg/[0.03] p-2.5">
+      <div className="user-strip relative m-3 flex items-center gap-2.5 rounded-xl border border-fg/[0.06] bg-fg/[0.03] p-2.5">
         <UserAvatar name={user.name} />
         <div className="min-w-0 flex-1">
           <div className="user-name truncate text-[13px] font-semibold" title={user.email}>{user.name}</div>
           <div className="truncate text-[11px] text-muted-foreground">{user.email}</div>
         </div>
-        <ThemePicker up />
+        <ThemePicker fill />
         <Button variant="ghost" size="icon" className="link-btn h-8 w-8 text-muted-foreground" onClick={onAccount} title="Account settings" aria-label="Account">
           <Settings /><span className="sr-only">Account</span>
         </Button>

@@ -27,8 +27,10 @@ function applyTheme(id: ThemeId) {
   }
 }
 
-/** Palette button with the colour themes; the choice is remembered in this browser. */
-export default function ThemePicker({ className, align = "right", up = false }: { className?: string; align?: "left" | "right"; up?: boolean }) {
+/** Palette button with the colour themes; the choice is remembered in this browser.
+ *  `fill`: the menu opens above the nearest `relative` box and is as wide as it. For the sidebar,
+ *  which cuts off everything that is wider than itself. */
+export default function ThemePicker({ className, fill = false }: { className?: string; fill?: boolean }) {
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeId>(currentTheme);
   const ref = useRef<HTMLDivElement>(null);
@@ -43,7 +45,7 @@ export default function ThemePicker({ className, align = "right", up = false }: 
   }, [open]);
 
   return (
-    <div className={cn("theme-picker relative", className)} ref={ref}>
+    <div className={cn("theme-picker", !fill && "relative", className)} ref={ref}>
       <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" title="Theme" aria-label="Change theme"
         aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Palette />
@@ -52,9 +54,8 @@ export default function ThemePicker({ className, align = "right", up = false }: 
         <div
           role="menu"
           className={cn(
-            "absolute z-40 w-56 rounded-xl border border-fg/10 bg-popover/95 p-1.5 shadow-2xl shadow-black/[0.07] backdrop-blur-xl",
-            align === "right" ? "right-0" : "left-0",
-            up ? "bottom-full mb-2" : "top-full mt-2",
+            "absolute z-40 rounded-xl border border-fg/10 bg-popover/95 p-1.5 shadow-2xl shadow-black/[0.07] backdrop-blur-xl",
+            fill ? "inset-x-0 bottom-full mb-2" : "right-0 top-full mt-2 w-56",
           )}
         >
           <div className="px-2 pb-1.5 pt-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">Theme</div>
