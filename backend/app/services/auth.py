@@ -5,7 +5,7 @@
   SHA-256 hash is stored; using it sets the new password and logs out every session.
 * Email verification: a new account starts unverified and cannot log in until its owner types
   the 6-digit code emailed to them. That proves the inbox exists and belongs to them. A code
-  works for 30 seconds and allows 5 wrong tries; only its hash is stored. Changing the email
+  works for 90 seconds and allows 5 wrong tries; only its hash is stored. Changing the email
   makes the account unverified again, and a reset link (which also proves the inbox) verifies it.
   Sign-ups that are never verified (fake or mistyped addresses) are deleted after 24 hours.
 * Ten wrong passwords for one email block sign-in to it for up to 15 minutes. A password-reset
@@ -32,7 +32,7 @@ SHORT_SESSION_SECONDS = 12 * 3600       # otherwise: until the browser closes, a
 RESET_SECONDS = 30 * 60          # a password-reset link works for 30 minutes
 RESET_LIMIT = 3                  # at most 3 reset links per account ...
 RESET_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes (stops someone flooding an inbox)
-CODE_SECONDS = 30               # a verification code works for 30 seconds
+CODE_SECONDS = 90               # a verification code works for 90 seconds
 CODE_ATTEMPTS = 5               # wrong tries allowed per code
 CODE_LIMIT = 5                  # at most 5 codes per account ...
 CODE_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes

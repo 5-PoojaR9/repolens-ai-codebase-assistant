@@ -281,7 +281,7 @@ def test_signup_needs_the_emailed_code_before_signing_in(env):
     c = client()
     r = register(c)
     assert r.status_code == 201
-    assert r.json() == {"verification_required": True, "email": "new@example.com", "expires_in": 30}
+    assert r.json() == {"verification_required": True, "email": "new@example.com", "expires_in": 90}
     assert c.get("/api/account").status_code == 401                     # not signed in yet
     login = c.post("/api/auth/login", json={"email": "new@example.com", "password": "secret-pass-1"})
     assert login.status_code == 200 and login.json()["verification_required"] is True
@@ -307,14 +307,24 @@ def test_wrong_codes_are_limited(env):
     assert c.get("/api/account").status_code == 401
 
 
-def test_codes_expire_after_30_seconds_and_can_be_resent(env, clock):
+def test_a_code_still_works_after_89_seconds(env, clock):
+    c = client()
+    register(c)
+    clock[0] += 89
+    r = c.post("/api/auth/verify-email", json={"email": "new@example.com", "code": SENT_CODES["new@example.com"]})
+    assert r.status_code == 200 and r.json()["verified"] is True
+
+
+def test_codes_expire_after_90_seconds_and_can_be_resent(env, clock):
     c = client()
     register(c)
     first = SENT_CODES["new@example.com"]
     # While the code is still valid, "send a new code" sends nothing.
     assert c.post("/api/auth/resend-code", json={"email": "new@example.com"}).status_code == 200
+    clock[0] += 89                         # one second before the end it is still the same code
+    c.post("/api/auth/resend-code", json={"email": "new@example.com"})
     assert SENT_CODES["new@example.com"] == first
-    clock[0] += 31
+    clock[0] += 2
     r = c.post("/api/auth/verify-email", json={"email": "new@example.com", "code": first})
     assert r.status_code == 400 and "expired" in r.json()["detail"]
     c.post("/api/auth/resend-code", json={"email": "new@example.com"})
@@ -327,10 +337,10 @@ def test_codes_per_account_are_rate_limited(env, clock):
     c = client()
     register(c)
     for _ in range(4):                     # 1 code at sign-up + 4 resends = 5 in 15 minutes
-        clock[0] += 31
+        clock[0] += 91
         before = SENT_CODES["new@example.com"]
         c.post("/api/auth/resend-code", json={"email": "new@example.com"})
-    clock[0] += 31
+    clock[0] += 91
     SENT_CODES.pop("new@example.com")
     c.post("/api/auth/resend-code", json={"email": "new@example.com"})
     assert "new@example.com" not in SENT_CODES                          # 6th code: refused
