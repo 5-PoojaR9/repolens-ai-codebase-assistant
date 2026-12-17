@@ -198,8 +198,8 @@ class UserStore:
             """)
             columns = {r["name"] for r in self._db.execute("PRAGMA table_info(users)")}
             if "verified" not in columns:
-                # Accounts made before verification existed count as verified (DEFAULT 1),
-                # so nobody is locked out; new accounts are inserted with verified = 0.
+                # Accounts made before verification existed (DEFAULT 1) are asked for a code below;
+                # new accounts are inserted with verified = 0.
                 self._db.execute("ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
             if "verified_at" not in columns:
                 # When the email was FIRST verified. NULL = never: such a sign-up is deleted after
@@ -207,6 +207,12 @@ class UserStore:
                 # account that is re-confirming a new address is never deleted.)
                 self._db.execute("ALTER TABLE users ADD COLUMN verified_at REAL")
                 self._db.execute("UPDATE users SET verified_at = created_at WHERE verified = 1")
+            if self._db.execute("PRAGMA user_version").fetchone()[0] < 1:
+                # Once: accounts from before verification never proved their email (verified_at is
+                # simply created_at). They type a code at their next sign-in. verified_at stays, so
+                # the cleanup of fake sign-ups never deletes them.
+                self._db.execute("UPDATE users SET verified = 0 WHERE verified = 1 AND verified_at = created_at")
+                self._db.execute("PRAGMA user_version = 1")
 
     @staticmethod
     def _public(row) -> dict:
@@ -221,13 +227,14 @@ class UserStore:
     def register(self, name: str, email: str, password: str) -> dict:
         """A new, unverified account. Signing up again with the email of an account that was
         never verified replaces it: nobody proved they own that inbox, so it must not block
-        the real owner from signing up."""
+        the real owner from signing up. An account that only has to confirm its email once more
+        (changed email, older than verification) is never replaced."""
         name, email = _clean_name(name), _check_new_email(email)
         _check_password(password)
         user_id = uuid.uuid4().hex[:16]
         with self._lock, self._db:
-            old = self._db.execute("SELECT id, verified FROM users WHERE email = ?", (email,)).fetchone()
-            if old and old["verified"]:
+            old = self._db.execute("SELECT id, verified_at FROM users WHERE email = ?", (email,)).fetchone()
+            if old and old["verified_at"] is not None:
                 raise AuthError("An account with this email already exists. Log in instead.", 409)
             if old:
                 user_id = old["id"]

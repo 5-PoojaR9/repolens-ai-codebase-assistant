@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 from app.services import repo_store as rs
-from app.services.auth import UserStore, hash_password, verify_password
+from app.services.auth import AuthError, UserStore, hash_password, verify_password
 from helpers import SENT_CODES, signup_verified
 
 
@@ -387,7 +387,7 @@ def test_a_reset_link_also_verifies_the_email(env, outbox):
     assert r.status_code == 200 and r.json()["verified"] is True
 
 
-def test_accounts_made_before_verification_stay_usable(tmp_path):
+def test_accounts_made_before_verification_are_kept_and_asked_for_a_code(tmp_path):
     import sqlite3
     db = sqlite3.connect(tmp_path / "app.db")
     db.execute("CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, "
@@ -396,7 +396,8 @@ def test_accounts_made_before_verification_stay_usable(tmp_path):
     db.commit()
     db.close()
     store = UserStore(tmp_path / "app.db")
-    assert store.authenticate("old@example.com", "old-pass-123")["verified"] is True
+    assert store.authenticate("old@example.com", "old-pass-123")["verified"] is False
+    assert store.delete_unverified(0) == 0
 
 
 # ------------------------------------------------------------------ cleanup + bounce detection
@@ -531,3 +532,28 @@ def test_failed_repository_delete_is_reported(env, monkeypatch):
     broken.clear()
     assert c.delete(f"/api/repos/{first}").status_code == 204
     assert c.get("/api/repos").json() == []
+
+
+def test_accounts_from_before_verification_are_asked_for_a_code_once(tmp_path):
+    import sqlite3
+    import time
+
+    db = tmp_path / "app.db"
+    users = UserStore(db)
+    old, new = (users.register(n, f"{n}@example.com", "secret-pass-1") for n in ("old", "new"))
+    users.verify_email("new@example.com", users.create_code(new["id"]))
+    with sqlite3.connect(db) as raw:          # as an account from before the feature looks
+        raw.execute("UPDATE users SET verified = 1, verified_at = created_at WHERE id = ?", (old["id"],))
+        raw.execute("UPDATE users SET verified_at = created_at + 20 WHERE id = ?", (new["id"],))
+        raw.execute("UPDATE users SET created_at = ?, verified_at = ? WHERE id = ?", (time.time() - 9e6, time.time() - 9e6, old["id"]))
+        raw.execute("UPDATE users SET verified_at = created_at WHERE id = ?", (old["id"],))
+        raw.execute("PRAGMA user_version = 0")
+
+    users = UserStore(db)
+    assert not users.authenticate("old@example.com", "secret-pass-1")["verified"]
+    assert users.authenticate("new@example.com", "secret-pass-1")["verified"]    # has typed a code already
+    assert users.delete_unverified(3600) == 0                                    # asked, never deleted
+    with pytest.raises(AuthError, match="already exists"):                       # nor taken over by a new sign-up
+        users.register("Thief", "old@example.com", "other-pass-1")
+    users.verify_email("old@example.com", users.create_code(old["id"]))
+    assert UserStore(db).authenticate("old@example.com", "secret-pass-1")["verified"]   # only once

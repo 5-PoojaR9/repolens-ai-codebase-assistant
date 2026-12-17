@@ -167,7 +167,7 @@ contain 98% of the expected facts, and every citation points at a real file and 
   If the address doesn't exist, its mail server bounces the code email a few seconds later; the
   verify screen asks Brevo's API (`BREVO_API_KEY`) and says *"This email address doesn't seem to
   exist"* instead of waiting. Sign-ups never verified are deleted after 24 hours.
-  Accounts made before this feature count as verified. Repositories
+  Accounts made before this feature are kept and type a code once, at their next sign-in. Repositories
   imported before accounts existed belong to the first account created.
 * **Task modes.** Ask, Explain, Find bugs, Docs, Tests and SQL. Each mode adds its own
   instructions to the prompt. For example, SQL mode first finds the repo's real schema.
