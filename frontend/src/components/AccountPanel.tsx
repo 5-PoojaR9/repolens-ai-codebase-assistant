@@ -5,13 +5,14 @@ import { api, User } from "../api";
 import { keys, useHealth } from "../queries";
 import { checkEmail, checkName, checkNewPassword, checkRequiredPassword, useValidation } from "../lib/validation";
 import { UserAvatar } from "./brand";
+import TwoFactorCard from "./TwoFactorCard";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { PasswordInput } from "./ui/password-input";
 import { Label } from "./ui/label";
 
-/** Account settings: update name/email/password, or delete the account. */
+/** Account settings: update name/email/password, two-factor authentication, or delete the account. */
 export default function AccountPanel({
   open,
   user,
@@ -131,6 +132,8 @@ export default function AccountPanel({
           </div>
           <Button className="primary" disabled={save.isPending}>{save.isPending ? "Saving…" : "Save changes"}</Button>
         </form>
+
+        <TwoFactorCard user={user} open={open} />
 
         <div className="danger-zone mt-2 space-y-2.5 rounded-xl border border-destructive/25 bg-destructive/[0.04] p-4">
           <h3 className="text-sm font-semibold text-destructive">Delete account</h3>

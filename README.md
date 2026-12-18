@@ -172,6 +172,13 @@ contain 98% of the expected facts, and every citation points at a real file and 
   exist"* instead of waiting. Sign-ups never verified are deleted after 24 hours.
   Accounts made before this feature are kept and type a code once, at their next sign-in. Repositories
   imported before accounts existed belong to the first account created.
+* **Two-factor authentication (optional).** In Account settings, turn on 2FA with an authenticator
+  app (Google Authenticator, Microsoft Authenticator, Authy, ...): scan a QR code, type the first
+  code, and save 10 one-time backup codes for a lost phone. Signing in then needs the password
+  and the app's 6-digit code (TOTP, RFC 6238, written with Python's standard library in
+  `services/twofactor.py`). The secret is stored encrypted, a code works only once, a sign-in
+  allows 5 wrong codes and an account 10 every 15 minutes, and a password reset still asks for
+  the code. Turning it off needs the password and a code. Turning it on signs out other devices.
 * **Task modes.** Ask, Explain, Find bugs, Docs, Tests and SQL. Each mode adds its own
   instructions to the prompt. For example, SQL mode first finds the repo's real schema.
 * **Swappable LLMs, $0 to run.** Chat uses **Groq** by default (`gpt-oss-120b`, falling back

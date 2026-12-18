@@ -10,6 +10,11 @@
   Sign-ups that are never verified (fake or mistyped addresses) are deleted after 24 hours.
 * Ten wrong passwords for one email block sign-in to it for up to 15 minutes. A password-reset
   link still works and lifts the block, so a stranger guessing can't keep the owner out.
+* Two-factor authentication (optional, per account): after the password, a 6-digit code from an
+  authenticator app (TOTP, see twofactor.py) or a one-time backup code. Its secret is stored
+  encrypted (Fernet, key in data/app_secret.key). A used code can't be used again, a sign-in
+  allows 5 wrong codes, and 10 wrong codes in 15 minutes block 2FA sign-in for that account.
+  A password reset does not switch it off: the code is still needed afterwards.
 * A login creates a random session token. The browser keeps it in an httpOnly cookie (page
   scripts cannot read it); the database keeps only its SHA-256 hash, so a leaked database file
   does not give anyone a working session.
@@ -27,6 +32,8 @@ import time
 import uuid
 from pathlib import Path
 
+from app.services import twofactor
+
 SESSION_SECONDS = 14 * 24 * 3600        # "Keep me signed in": 14 days
 SHORT_SESSION_SECONDS = 12 * 3600       # otherwise: until the browser closes, at most 12 hours
 RESET_SECONDS = 30 * 60          # a password-reset link works for 30 minutes
@@ -38,6 +45,9 @@ CODE_LIMIT = 5                  # at most 5 codes per account ...
 CODE_WINDOW_SECONDS = 15 * 60   # ... every 15 minutes
 LOGIN_ATTEMPTS = 10             # wrong passwords allowed per email ...
 LOGIN_WINDOW_SECONDS = 15 * 60  # ... every 15 minutes (stops password guessing)
+CHALLENGE_SECONDS = 5 * 60      # after the password: 5 minutes to type the authenticator code
+CHALLENGE_ATTEMPTS = 5          # wrong codes allowed per sign-in ...
+TWO_FACTOR_ATTEMPTS = 10        # ... and per account every 15 minutes
 MIN_PASSWORD = 8
 MIN_DIFFERENT_CHARS = 4         # refuses "aaaaaaaa" and "12121212"
 # Long enough, but among the first ones anybody would guess.
@@ -168,6 +178,9 @@ class UserStore:
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._login_tries: dict[str, list[float]] = {}  # email -> times of recent wrong passwords
+        self._code_tries: dict[str, list[float]] = {}   # user id -> times of recent wrong 2FA codes
+        self._key_file = path.parent / "app_secret.key"
+        self._fernet = None
         with self._lock, self._db:
             self._db.executescript("""
                 CREATE TABLE IF NOT EXISTS users (
@@ -188,6 +201,17 @@ class UserStore:
                     created_at REAL NOT NULL,
                     expires_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS backup_codes (
+                    code_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE
+                );
+                CREATE TABLE IF NOT EXISTS login_challenges (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at REAL NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    remember INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS email_codes (
                     code_hash TEXT NOT NULL,
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -207,6 +231,10 @@ class UserStore:
                 # account that is re-confirming a new address is never deleted.)
                 self._db.execute("ALTER TABLE users ADD COLUMN verified_at REAL")
                 self._db.execute("UPDATE users SET verified_at = created_at WHERE verified = 1")
+            for column, kind in (("totp_secret", "TEXT"), ("totp_pending", "TEXT"),
+                                 ("totp_last_step", "INTEGER NOT NULL DEFAULT 0")):
+                if column not in columns:  # two-factor authentication (all empty = off)
+                    self._db.execute(f"ALTER TABLE users ADD COLUMN {column} {kind}")
             if self._db.execute("PRAGMA user_version").fetchone()[0] < 1:
                 # Once: accounts from before verification never proved their email (verified_at is
                 # simply created_at). They type a code at their next sign-in. verified_at stays, so
@@ -217,7 +245,8 @@ class UserStore:
     @staticmethod
     def _public(row) -> dict:
         return {"id": row["id"], "email": row["email"], "name": row["name"],
-                "created_at": row["created_at"], "verified": bool(row["verified"])}
+                "created_at": row["created_at"], "verified": bool(row["verified"]),
+                "two_factor": bool(row["totp_secret"])}
 
     # ---------------------------------------------------------------- create / read
     def count(self) -> int:
@@ -354,7 +383,7 @@ class UserStore:
         with self._lock, self._db:
             ids = [r[0] for r in self._db.execute(
                 "SELECT id FROM users WHERE verified = 0 AND verified_at IS NULL AND created_at < ?", (cutoff,))]
-            for table in ("sessions", "password_resets", "email_codes"):
+            for table in ("sessions", "password_resets", "email_codes", "backup_codes", "login_challenges"):
                 self._db.executemany(f"DELETE FROM {table} WHERE user_id = ?", [(i,) for i in ids])
             self._db.executemany("DELETE FROM users WHERE id = ?", [(i,) for i in ids])
         return len(ids)
@@ -483,4 +512,150 @@ class UserStore:
             self._db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM password_resets WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM email_codes WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM backup_codes WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM login_challenges WHERE user_id = ?", (user_id,))
             self._db.execute("DELETE FROM users WHERE id = ?", (user_id,))
+
+    # ---------------------------------------------------------------- two-factor authentication
+    def _box(self):
+        """Fernet encryption for 2FA secrets; the key is created once next to app.db."""
+        if self._fernet is None:
+            from cryptography.fernet import Fernet
+
+            if not self._key_file.exists():
+                self._key_file.write_bytes(Fernet.generate_key())
+            self._fernet = Fernet(self._key_file.read_bytes().strip())
+        return self._fernet
+
+    def _seal(self, secret: str) -> str:
+        return self._box().encrypt(secret.encode()).decode()
+
+    def _open(self, sealed: str) -> str:
+        return self._box().decrypt(sealed.encode()).decode()
+
+    def _user_row(self, user_id: str, password: str | None = None):
+        with self._lock:
+            row = self._db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            raise AuthError("Account not found.", 404)
+        if password is not None and not verify_password(password or "", row["password_hash"]):
+            raise AuthError("Your password is not correct.", 403)
+        return row
+
+    def two_factor_enabled(self, user_id: str) -> bool:
+        with self._lock:
+            row = self._db.execute("SELECT totp_secret FROM users WHERE id = ?", (user_id,)).fetchone()
+        return bool(row and row["totp_secret"])
+
+    def start_two_factor(self, user_id: str, password: str) -> dict:
+        """Step 1 of turning 2FA on: a new secret for the app to scan. Nothing changes for
+        signing in until a code from the app proves it was set up (enable_two_factor)."""
+        row = self._user_row(user_id, password)
+        if row["totp_secret"]:
+            raise AuthError("Two-factor authentication is already on.", 409)
+        secret = twofactor.new_secret()
+        with self._lock, self._db:
+            self._db.execute("UPDATE users SET totp_pending = ? WHERE id = ?", (self._seal(secret), user_id))
+        uri = twofactor.setup_uri(secret, row["email"])
+        return {"secret": secret, "uri": uri, "qr_svg": twofactor.qr_svg(uri)}
+
+    def enable_two_factor(self, user_id: str, code: str, keep_token: str | None = None) -> list[str]:
+        """Step 2: the first code from the app. Right: 2FA is on, other devices are signed out,
+        and the 10 backup codes are returned (the only time they are shown)."""
+        row = self._user_row(user_id)
+        if row["totp_secret"]:
+            raise AuthError("Two-factor authentication is already on.", 409)
+        if not row["totp_pending"]:
+            raise AuthError("Start again: scan a new QR code.", 400)
+        secret = self._open(row["totp_pending"])
+        step = twofactor.matching_step(secret, code)
+        if step is None:
+            raise AuthError("That code is not correct. Check the time on your phone and type the newest code.", 400)
+        codes = twofactor.new_backup_codes()
+        with self._lock, self._db:
+            self._db.execute("UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last_step = ? "
+                             "WHERE id = ?", (step, user_id))
+            self._db.execute("DELETE FROM backup_codes WHERE user_id = ?", (user_id,))
+            self._db.executemany("INSERT INTO backup_codes (code_hash, user_id) VALUES (?, ?)",
+                                 [(twofactor.backup_hash(user_id, c), user_id) for c in codes])
+            self._db.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                             (user_id, _token_hash(keep_token or "")))
+        return codes
+
+    def disable_two_factor(self, user_id: str, password: str, code: str) -> dict:
+        """Turn 2FA off: needs the password AND a code (app or backup), so someone at an
+        unlocked computer can't switch it off with the password alone."""
+        self._user_row(user_id, password)
+        self._check_second_factor(user_id, code)
+        with self._lock, self._db:
+            self._db.execute("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 "
+                             "WHERE id = ?", (user_id,))
+            self._db.execute("DELETE FROM backup_codes WHERE user_id = ?", (user_id,))
+            self._db.execute("DELETE FROM login_challenges WHERE user_id = ?", (user_id,))
+        return self.get(user_id)
+
+    def backup_codes_left(self, user_id: str) -> int:
+        with self._lock:
+            return self._db.execute("SELECT COUNT(*) FROM backup_codes WHERE user_id = ?", (user_id,)).fetchone()[0]
+
+    def _check_second_factor(self, user_id: str, code: str) -> str:
+        """Accept an app code (not one already used) or an unused backup code. Wrong codes count
+        against the account: 10 in 15 minutes and it must wait. Returns "app" or "backup"."""
+        now = time.time()
+        with self._lock:
+            tries = [t for t in self._code_tries.get(user_id, []) if t > now - LOGIN_WINDOW_SECONDS]
+            if len(tries) >= TWO_FACTOR_ATTEMPTS:
+                raise AuthError("Too many wrong codes. Wait 15 minutes and try again.", 429)
+        row = self._user_row(user_id)
+        if not row["totp_secret"]:
+            raise AuthError("Two-factor authentication is not on for this account.", 400)
+        used, reused = None, False
+        with self._lock, self._db:
+            if twofactor.looks_like_totp(code):
+                step = twofactor.matching_step(self._open(row["totp_secret"]), code, now)
+                if step is not None and step > row["totp_last_step"]:   # each code works once
+                    self._db.execute("UPDATE users SET totp_last_step = ? WHERE id = ?", (step, user_id))
+                    used = "app"
+                reused = step is not None and not used
+            else:
+                gone = self._db.execute("DELETE FROM backup_codes WHERE code_hash = ? AND user_id = ?",
+                                        (twofactor.backup_hash(user_id, code), user_id)).rowcount
+                used = "backup" if gone else None
+            if used:
+                self._code_tries.pop(user_id, None)
+            else:
+                self._code_tries[user_id] = [*tries, now]
+        if reused:
+            raise AuthError("That code was already used. Wait for the next code in your app.", 400)
+        if not used:
+            raise AuthError("That code is not correct.", 400)
+        return used
+
+    def create_challenge(self, user_id: str, remember: bool = False) -> str:
+        """The password was right and 2FA is on: a short-lived token for the code step. It is
+        not a session: it opens nothing except /api/auth/two-factor."""
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM login_challenges WHERE expires_at < ?", (now,))
+            self._db.execute("INSERT INTO login_challenges (token_hash, user_id, expires_at, remember) "
+                             "VALUES (?, ?, ?, ?)", (_token_hash(token), user_id, now + CHALLENGE_SECONDS, int(remember)))
+        return token
+
+    def finish_challenge(self, token: str, code: str) -> tuple[dict, bool, str]:
+        """Check the code typed after the password. Returns (user, remember, "app"|"backup")."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM login_challenges WHERE token_hash = ? AND expires_at > ?",
+                                   (_token_hash(token or ""), time.time())).fetchone()
+        if not row or row["attempts"] >= CHALLENGE_ATTEMPTS:
+            raise AuthError("This sign-in has expired. Enter your email and password again.", 401)
+        try:
+            used = self._check_second_factor(row["user_id"], code)
+        except AuthError:
+            with self._lock, self._db:
+                self._db.execute("UPDATE login_challenges SET attempts = attempts + 1 WHERE token_hash = ?",
+                                 (row["token_hash"],))
+            raise
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM login_challenges WHERE token_hash = ?", (row["token_hash"],))
+        return self.get(row["user_id"]), bool(row["remember"]), used

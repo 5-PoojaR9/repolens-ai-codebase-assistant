@@ -87,6 +87,23 @@ export interface User {
   email: string;
   created_at: number;
   verified: boolean;
+  /** Two-factor authentication with an authenticator app is on. */
+  two_factor?: boolean;
+}
+
+/** The password was right and 2FA is on: type the code from the authenticator app. */
+export interface TwoFactorNeeded {
+  two_factor_required: true;
+  token: string; // opens only /api/auth/two-factor, for a few minutes
+  expires_in: number;
+}
+
+export const needsTwoFactor = (r: object): r is TwoFactorNeeded => "two_factor_required" in r;
+
+export interface TwoFactorSetup {
+  secret: string;
+  uri: string;
+  qr_svg: string;
 }
 
 /** Sign-up, or sign-in of an account whose email is not confirmed yet: type the emailed code. */
@@ -96,7 +113,7 @@ export interface VerificationNeeded {
   expires_in: number; // seconds the code works
 }
 
-export const needsVerification = (r: User | VerificationNeeded): r is VerificationNeeded =>
+export const needsVerification = (r: object): r is VerificationNeeded =>
   "verification_required" in r;
 
 async function check<T>(res: Response): Promise<T> {
@@ -235,9 +252,12 @@ export const api = {
   register: (name: string, email: string, password: string) =>
     fetch("/api/auth/register", json("POST", { name, email, password })).then(check<VerificationNeeded>),
   login: (email: string, password: string, remember = false) =>
-    fetch("/api/auth/login", json("POST", { email, password, remember })).then(check<User | VerificationNeeded>),
+    fetch("/api/auth/login", json("POST", { email, password, remember })).then(check<User | VerificationNeeded | TwoFactorNeeded>),
   verifyEmail: (email: string, code: string, remember = false) =>
-    fetch("/api/auth/verify-email", json("POST", { email, code, remember })).then(check<User>),
+    fetch("/api/auth/verify-email", json("POST", { email, code, remember })).then(check<User | TwoFactorNeeded>),
+  /** Second sign-in step with 2FA on: an app code or a backup code. */
+  twoFactor: (token: string, code: string) =>
+    fetch("/api/auth/two-factor", json("POST", { token, code })).then(check<User & { backup_codes_left: number | null }>),
   /** Did the last code reach the inbox? "bounced" = the address doesn't exist. */
   deliveryStatus: (email: string) =>
     fetch(`/api/auth/delivery-status?email=${encodeURIComponent(email)}`)
@@ -250,11 +270,17 @@ export const api = {
   checkResetLink: (token: string) =>
     fetch(`/api/auth/reset-password?token=${encodeURIComponent(token)}`).then(check<{ valid: boolean }>),
   resetPassword: (token: string, password: string) =>
-    fetch("/api/auth/reset-password", json("POST", { token, password })).then(check<User>),
+    fetch("/api/auth/reset-password", json("POST", { token, password })).then(check<User | TwoFactorNeeded>),
   updateAccount: (changes: { current_password: string; name?: string; email?: string; new_password?: string }) =>
     fetch("/api/account", json("PATCH", changes)).then(check<User>),
   deleteAccount: (password: string) =>
     fetch("/api/account", json("DELETE", { password })).then(check<void>),
+  startTwoFactor: (password: string) =>
+    fetch("/api/account/two-factor/setup", json("POST", { password })).then(check<TwoFactorSetup>),
+  enableTwoFactor: (code: string) =>
+    fetch("/api/account/two-factor/enable", json("POST", { code })).then(check<{ backup_codes: string[]; user: User }>),
+  disableTwoFactor: (password: string, code: string) =>
+    fetch("/api/account/two-factor/disable", json("POST", { password, code })).then(check<User>),
 
   health: () => fetch("/api/health").then(check<Health>),
   listRepos: () => fetch("/api/repos").then(check<Repo[]>),

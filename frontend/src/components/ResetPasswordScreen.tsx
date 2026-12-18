@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
-import { api } from "../api";
+import { api, needsTwoFactor } from "../api";
 import { keys } from "../queries";
 import { markSignedIn } from "../session";
 import { checkConfirm, checkNewPassword, MIN_PASSWORD, useValidation } from "../lib/validation";
@@ -35,6 +35,12 @@ export default function ResetPasswordScreen() {
   const reset = useMutation({
     mutationFn: () => api.resetPassword(token, password),
     onSuccess: (user) => {
+      if (needsTwoFactor(user)) {
+        // 2FA is on: the new password alone doesn't sign in. Sign in with it plus the app code.
+        toast.success("Password changed", { description: "Sign in with your new password and the code from your authenticator app." });
+        navigate("/login", { replace: true });
+        return;
+      }
       markSignedIn(false);
       toast.success("Password changed", { description: "You are signed in. Every other device was signed out." });
       qc.setQueryData(keys.me, user);

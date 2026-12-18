@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, Bug, CircleCheck, MailX, RotateCw, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
-import { api, needsVerification, type User, type VerificationNeeded } from "../api";
+import { ArrowRight, Bug, CircleCheck, KeyRound, MailX, RotateCw, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck, Smartphone } from "lucide-react";
+import { api, needsTwoFactor, needsVerification, type TwoFactorNeeded, type User, type VerificationNeeded } from "../api";
 import { keys, useHealth } from "../queries";
 import { markSignedIn } from "../session";
 import { emailTypoSuggestion } from "../lib/emailTypos";
@@ -28,7 +28,7 @@ const FEATURES = [
 /** Log in / sign up (route /login): brand story on the left, the form on the right. */
 export default function AuthScreen() {
   const qc = useQueryClient();
-  const [mode, setMode] = useState<"login" | "signup" | "forgot" | "verify">("login");
+  const [mode, setMode] = useState<"login" | "signup" | "forgot" | "verify" | "twofactor">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -37,6 +37,10 @@ export default function AuthScreen() {
   const [verifying, setVerifying] = useState<{ email: string; fromSignup: boolean } | null>(null);
   const [code, setCode] = useState("");
   const [expiresAt, setExpiresAt] = useState(0);
+  // Two-factor sign-in: the short-lived token from the password step, and the typed code.
+  const [challenge, setChallenge] = useState<string | null>(null);
+  const [appCode, setAppCode] = useState("");
+  const [useBackup, setUseBackup] = useState(false);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (mode !== "verify") return;
@@ -87,19 +91,46 @@ export default function AuthScreen() {
     notice.show({ kind: "success", title: `We sent a 6-digit code to ${r.email}.` });
   }
 
+  function askForAppCode(r: TwoFactorNeeded) {
+    setChallenge(r.token);
+    setAppCode("");
+    setUseBackup(false);
+    setMode("twofactor");
+    notice.hide();
+  }
+
   const submit = useMutation({
-    mutationFn: (): Promise<User | VerificationNeeded> =>
+    mutationFn: (): Promise<User | VerificationNeeded | TwoFactorNeeded> =>
       mode === "login" ? api.login(email, password, remember) : api.register(name, email, password),
     onSuccess: (r) => {
       if (needsVerification(r)) askForCode(r, mode === "signup");
+      else if (needsTwoFactor(r)) askForAppCode(r);
       else signedIn(r, false);
     },
     onError: (e) => notice.show({ kind: "error", title: mode === "login" ? "Sign-in failed" : "Could not create the account", lines: [(e as Error).message] }),
   });
   const verify = useMutation({
     mutationFn: () => api.verifyEmail(verifying!.email, code, remember),
-    onSuccess: (user) => signedIn(user, true),
+    onSuccess: (r) => (needsTwoFactor(r) ? askForAppCode(r) : signedIn(r, true)),
     onError: (e) => notice.show({ kind: "error", title: "Could not verify the code", lines: [(e as Error).message] }),
+  });
+  const secondStep = useMutation({
+    mutationFn: () => api.twoFactor(challenge!, appCode),
+    onSuccess: (user) => {
+      if (user.backup_codes_left !== null) {
+        toast.warning(`You used a backup code. ${user.backup_codes_left} left.`, {
+          description: user.backup_codes_left <= 3
+            ? "Running low: turn two-factor authentication off and on again in Account settings to get new codes."
+            : "Each backup code works only once.",
+        });
+      }
+      signedIn(user, false);
+    },
+    onError: (e) => {
+      const message = (e as Error).message;
+      if (message.includes("expired")) switchMode("login");   // start again with the password
+      notice.show({ kind: "error", title: "Could not sign in", lines: [message] });
+    },
   });
   const resend = useMutation({
     mutationFn: () => api.resendCode(verifying!.email),
@@ -125,7 +156,7 @@ export default function AuthScreen() {
   const allowedDomains = health?.email_domains ?? [];
   const v = useValidation({
     name: mode === "signup" ? checkName(name) : null,
-    email: mode === "verify" ? null : checkEmail(email, { allowedDomains: mode === "signup" ? allowedDomains : [] }),
+    email: mode === "verify" || mode === "twofactor" ? null : checkEmail(email, { allowedDomains: mode === "signup" ? allowedDomains : [] }),
     password: mode === "signup" ? checkNewPassword(password) : mode === "login" ? checkRequiredPassword(password) : null,
   });
 
@@ -134,6 +165,7 @@ export default function AuthScreen() {
     submit.reset();
     forgot.reset();
     verify.reset();
+    secondStep.reset();
     notice.hide();
     // After the click has finished: the tab switches on mouse-down, and the field being left
     // reports its blur ("touched") only afterwards, which would show its error straight away.
@@ -145,6 +177,11 @@ export default function AuthScreen() {
     if (mode === "verify") {
       if (code.length !== 6) notice.show({ kind: "error", title: "Enter the 6-digit code from the email." });
       else verify.mutate();
+      return;
+    }
+    if (mode === "twofactor") {
+      if (!appCodeReady) notice.show({ kind: "error", title: useBackup ? "Enter one of your backup codes, like abcd-efgh." : "Enter the 6-digit code from your authenticator app." });
+      else secondStep.mutate();
       return;
     }
     // Problems show in a pop-up; a mistyped provider gets a one-click fix button in it.
@@ -159,9 +196,14 @@ export default function AuthScreen() {
     signup: { title: "Create your account", text: "Set up your workspace in under a minute." },
     forgot: { title: "Reset your password", text: "Enter the email address on your account and we'll send you a secure reset link." },
     verify: { title: "Verify your email", text: `Enter the 6-digit code we sent to ${verifying?.email ?? "your email"}.` },
+    twofactor: useBackup
+      ? { title: "Use a backup code", text: "Enter one of the backup codes you saved when you turned on two-factor authentication." }
+      : { title: "Two-factor authentication", text: "Open your authenticator app and enter the 6-digit code for RepoLens." },
   }[mode];
+  const appCodeReady = useBackup ? appCode.replace(/[^a-z0-9]/gi, "").length === 8 : appCode.length === 6;
   const emailFix = emailTypoSuggestion(email); // "gmoul.com" -> "gmail.com": offered as a one-click fix
-  const pending = mode === "forgot" ? forgot.isPending : mode === "verify" ? verify.isPending : submit.isPending;
+  const pending = mode === "forgot" ? forgot.isPending : mode === "verify" ? verify.isPending
+    : mode === "twofactor" ? secondStep.isPending : submit.isPending;
 
   return (
     // The content grows with the screen, so there is no empty strip in the middle or at the sides.
@@ -215,7 +257,7 @@ export default function AuthScreen() {
               <CardDescription>{heading.text}</CardDescription>
             </CardHeader>
             <CardContent className="p-7 pt-4">
-              {mode !== "forgot" && mode !== "verify" && (
+              {mode !== "forgot" && mode !== "verify" && mode !== "twofactor" && (
                 <Tabs value={mode} onValueChange={(v) => switchMode(v as typeof mode)}>
                   <TabsList className="tabs mb-5 w-full">
                     <TabsTrigger value="login">Sign in</TabsTrigger>
@@ -223,7 +265,33 @@ export default function AuthScreen() {
                   </TabsList>
                 </Tabs>
               )}
-              {mode === "verify" ? (
+              {mode === "twofactor" ? (
+              <form className="flex flex-col gap-4" onSubmit={onSubmit} noValidate>
+                <div className="grid gap-2">
+                  <Label htmlFor="auth-app-code">{useBackup ? "Backup code" : "Authentication code"}</Label>
+                  {useBackup ? (
+                    <Input id="auth-app-code" autoComplete="off" autoFocus maxLength={12} placeholder="abcd-efgh"
+                      value={appCode} onChange={(e) => setAppCode(e.target.value.toLowerCase().slice(0, 12))}
+                      className="h-12 text-center font-mono text-xl tracking-[0.2em]" />
+                  ) : (
+                    <Input id="auth-app-code" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6}
+                      placeholder="••••••" value={appCode}
+                      onChange={(e) => setAppCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      className="h-12 text-center font-mono text-2xl tracking-[0.5em]" />
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    {useBackup ? "Each backup code works only once." : "The code changes every 30 seconds."}
+                  </p>
+                </div>
+                <Button size="lg" className="primary group mt-1 w-full" disabled={pending || !appCodeReady}>
+                  {pending ? "Please wait…" : "Verify and sign in"}
+                  {!pending && <ArrowRight className="transition-transform group-hover:translate-x-0.5" />}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => { setUseBackup(!useBackup); setAppCode(""); notice.hide(); }}>
+                  {useBackup ? <><Smartphone />Use the code from my app</> : <><KeyRound />Lost your phone? Use a backup code</>}
+                </Button>
+              </form>
+              ) : mode === "verify" ? (
               <form className="flex flex-col gap-4" onSubmit={onSubmit} noValidate>
                 <div className="grid gap-2">
                   <Label htmlFor="auth-code">Verification code</Label>
@@ -323,7 +391,7 @@ export default function AuthScreen() {
           </div>
           <p className="text-center text-xs text-muted-foreground">
             {{ login: "New to RepoLens? ", signup: "Already have an account? ", forgot: "Remembered your password? ",
-               verify: "Used the wrong email? " }[mode]}
+               verify: "Used the wrong email? ", twofactor: "Not you? " }[mode]}
             <button
               type="button"
               className="font-medium text-accent-foreground hover:underline"

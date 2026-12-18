@@ -18,3 +18,4 @@ sqlalchemy>=2.0          # live database connection (Schema tab)
 pymysql>=1.1             # MySQL / MariaDB driver
 cryptography>=42         # MySQL 8 login + encrypting the saved database password
 psycopg[binary]>=3.2     # PostgreSQL driver
+segno>=1.6               # QR code for setting up two-factor authentication

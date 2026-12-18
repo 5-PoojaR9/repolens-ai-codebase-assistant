@@ -20,7 +20,8 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.services.agent import run_chat
 from app.services.analysis import AnalysisManager
-from app.services.auth import CODE_SECONDS, SESSION_SECONDS, SHORT_SESSION_SECONDS, AuthError, UserStore
+from app.services.auth import (CHALLENGE_SECONDS, CODE_SECONDS, SESSION_SECONDS, SHORT_SESSION_SECONDS,
+                               AuthError, UserStore)
 from app.services.chats import ChatError, ChatStore
 from app.services.livedb import DbConfig, DbError, LiveDbManager, suggest_config
 from app.services.bounces import delivery_status
@@ -226,6 +227,14 @@ def _start_session(response: Response, user: dict, remember: bool = False) -> di
     return user
 
 
+def _sign_in(response: Response, user: dict, remember: bool = False) -> dict:
+    """The last step of every sign-in: a session, or (2FA on) the authenticator-code step first."""
+    if users.two_factor_enabled(user["id"]):
+        token = users.create_challenge(user["id"], remember)
+        return {"two_factor_required": True, "token": token, "expires_in": CHALLENGE_SECONDS}
+    return _start_session(response, user, remember=remember)
+
+
 def _background(fn, *args) -> None:
     """Send an email without making the request wait for (or reveal) the mail server."""
     threading.Thread(target=fn, args=args, daemon=True).start()
@@ -264,7 +273,7 @@ def login(req: LoginRequest, response: Response):
     if not user["verified"]:  # right password, but the email was never confirmed
         _send_code(user)
         return _verification_needed(user)
-    return _start_session(response, user, remember=req.remember)
+    return _sign_in(response, user, remember=req.remember)
 
 
 class VerifyEmailRequest(BaseModel):
@@ -290,7 +299,23 @@ def verify_email(req: VerifyEmailRequest, response: Response):
         for meta in store.list():
             if not meta.get("owner_id"):
                 store.update(meta["id"], owner_id=user["id"])
-    return _start_session(response, user, remember=req.remember)
+    return _sign_in(response, user, remember=req.remember)
+
+
+class TwoFactorLoginRequest(BaseModel):
+    token: str = Field(max_length=200)
+    code: str = Field(max_length=40)
+
+
+@app.post("/api/auth/two-factor")
+def two_factor_login(req: TwoFactorLoginRequest, response: Response):
+    """Second step of signing in with 2FA on: the code from the authenticator app (or a backup code)."""
+    try:
+        user, remember, used = users.finish_challenge(req.token, req.code)
+    except AuthError as e:
+        raise _auth_error(e) from e
+    _start_session(response, user, remember=remember)
+    return {**user, "backup_codes_left": users.backup_codes_left(user["id"]) if used == "backup" else None}
 
 
 @app.get("/api/auth/delivery-status")
@@ -347,12 +372,13 @@ def check_reset_link(token: str = ""):
 
 @app.post("/api/auth/reset-password")
 def reset_password(req: ResetPasswordRequest, response: Response):
-    """Set a new password with a reset link, log out every old session, and log in."""
+    """Set a new password with a reset link, log out every old session, and log in. With 2FA on
+    the authenticator code is still needed: an email inbox alone must not get around it."""
     try:
         user = users.reset_password(req.token, req.password)
     except AuthError as e:
         raise _auth_error(e) from e
-    return _start_session(response, user)
+    return _sign_in(response, user)
 
 
 @app.post("/api/auth/logout", status_code=204)
@@ -374,6 +400,47 @@ def update_account(req: UpdateAccountRequest, request: Request, user: dict = Dep
         return users.update(user["id"], req.current_password, name=req.name, email=req.email,
                             new_password=req.new_password,
                             keep_token=request.cookies.get(SESSION_COOKIE))
+    except AuthError as e:
+        raise _auth_error(e) from e
+
+
+class TwoFactorSetupRequest(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class TwoFactorEnableRequest(BaseModel):
+    code: str = Field(max_length=40)
+
+
+class TwoFactorDisableRequest(BaseModel):
+    password: str = Field(max_length=200)
+    code: str = Field(max_length=40)
+
+
+@app.post("/api/account/two-factor/setup")
+def two_factor_setup(req: TwoFactorSetupRequest, user: dict = Depends(current_user)):
+    """Turning 2FA on, step 1 (needs the password): the QR code and the secret to type by hand."""
+    try:
+        return users.start_two_factor(user["id"], req.password)
+    except AuthError as e:
+        raise _auth_error(e) from e
+
+
+@app.post("/api/account/two-factor/enable")
+def two_factor_enable(req: TwoFactorEnableRequest, request: Request, user: dict = Depends(current_user)):
+    """Step 2: the first code from the app. Returns the backup codes, shown only this once."""
+    try:
+        codes = users.enable_two_factor(user["id"], req.code, keep_token=request.cookies.get(SESSION_COOKIE))
+    except AuthError as e:
+        raise _auth_error(e) from e
+    return {"backup_codes": codes, "user": users.get(user["id"])}
+
+
+@app.post("/api/account/two-factor/disable")
+def two_factor_disable(req: TwoFactorDisableRequest, user: dict = Depends(current_user)):
+    """Turn 2FA off: the password and a current code (or a backup code)."""
+    try:
+        return users.disable_two_factor(user["id"], req.password, req.code)
     except AuthError as e:
         raise _auth_error(e) from e
 
