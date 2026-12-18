@@ -5,9 +5,10 @@ import rehypeHighlight from "rehype-highlight";
 import { useMutation } from "@tanstack/react-query";
 import {
   Play,
-  ArrowUp, Bot, Bug, Check, ClipboardList, Copy, Database, Download, FileText, FlaskConical, Lightbulb, Loader2,
-  MessageSquare, Search, Sparkles, Square,
+  ArrowUp, Bug, Check, ClipboardList, Copy, Database, Download, FileText, FlaskConical, Lightbulb, Loader2,
+  MessageSquare, Search, Square,
 } from "lucide-react";
+import { LogoMark } from "./brand";
 import { AgentEvent, api, ChatMessage, Mode, Repo, SqlCheck, streamChat, TestRun } from "../api";
 import { useHealth, useRefresh } from "../queries";
 import { cn } from "../lib/utils";
@@ -505,10 +506,8 @@ export default function ChatPanel({
         {turns.length === 0 && (
           <div className="empty-chat mx-auto mt-8 max-w-2xl text-center">
             <div className="relative mx-auto mb-5 h-14 w-14">
-              <div className="absolute inset-0 rounded-2xl bg-brand-500/40 blur-xl" />
-              <div className="brand-gradient relative grid h-14 w-14 place-items-center rounded-2xl ring-1 ring-inset ring-white/20">
-                <Sparkles className="h-6 w-6 text-white" />
-              </div>
+              <div className="absolute inset-0 rounded-2xl bg-[#7c3aed]/40 blur-xl" />
+              <LogoMark className="relative h-14 w-14" />
             </div>
             <h2 className="text-2xl font-medium tracking-tight sm:text-[28px]">Ask anything about <span className="text-gradient italic">{repo.name}</span></h2>
             <p className="mx-auto mt-2 max-w-lg text-sm text-muted-foreground">
@@ -547,9 +546,7 @@ export default function ChatPanel({
               </div>
             ) : (
               <div key={i} className="flex gap-3.5">
-                <span className="brand-gradient mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg shadow-md shadow-brand-900/40 ring-1 ring-inset ring-white/20">
-                  <Bot className="h-4 w-4 text-white" />
-                </span>
+                <LogoMark className="mt-0.5 h-7 w-7 shadow-md" />
               <div className="msg assistant min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {!!t.steps?.length && (
                   <details className="steps group/steps mb-3 w-fit max-w-full rounded-lg border border-fg/[0.06] bg-fg/[0.02] px-3 py-1.5 text-xs text-muted-foreground" open={t.pending && !t.steps.some((s) => s.name === "review_code")}>

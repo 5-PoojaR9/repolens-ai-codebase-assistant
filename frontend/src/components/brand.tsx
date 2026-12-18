@@ -1,14 +1,17 @@
-import { Code2 } from "lucide-react";
 import type { Repo } from "../api";
 import { cn } from "../lib/utils";
 
-/** App logo: gradient tile with a code glyph, plus the wordmark. */
+/** The RepoLens logo: the same picture as the browser tab icon and the emails (public/logo.svg).
+ *  It keeps its own purple in every colour theme, so the brand looks the same everywhere. */
+export function LogoMark({ className }: { className?: string }) {
+  return <img src="/logo.svg" alt="" draggable={false} className={cn("h-8 w-8 shrink-0 select-none rounded-[25%] shadow-lg shadow-[#7c3aed]/30", className)} />;
+}
+
+/** Logo plus the name. */
 export function Logo({ className, withText = true }: { className?: string; withText?: boolean }) {
   return (
     <span className={cn("inline-flex items-center gap-2.5", className)}>
-      <span className="brand-gradient grid h-8 w-8 place-items-center rounded-lg shadow-lg shadow-brand-600/30 ring-1 ring-inset ring-white/20">
-        <Code2 className="h-[18px] w-[18px] text-white" strokeWidth={2.5} />
-      </span>
+      <LogoMark />
       {withText && (
         <span className="text-[17px] font-semibold tracking-tight text-foreground">RepoLens</span>
       )}

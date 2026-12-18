@@ -2,12 +2,12 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowRight, KeyRound } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { api } from "../api";
 import { keys } from "../queries";
 import { markSignedIn } from "../session";
 import { checkConfirm, checkNewPassword, MIN_PASSWORD, useValidation } from "../lib/validation";
-import { Logo } from "./brand";
+import { Logo, LogoMark } from "./brand";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
@@ -61,9 +61,7 @@ export default function ResetPasswordScreen() {
           <div className="brand-gradient h-1 w-full" />
           <CardNotice {...notice} />
           <CardHeader className="items-center px-7 pb-2 pt-12 text-center">
-            <span className="brand-gradient mb-3 grid h-12 w-12 place-items-center rounded-2xl shadow-lg shadow-brand-600/40 ring-1 ring-inset ring-white/20">
-              <KeyRound className="h-5 w-5 text-white" />
-            </span>
+            <LogoMark className="mb-3 h-12 w-12" />
             <CardTitle className="text-2xl">Choose a new password</CardTitle>
             <CardDescription>You will be signed in here and signed out on every other device.</CardDescription>
           </CardHeader>

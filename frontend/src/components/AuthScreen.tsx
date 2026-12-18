@@ -1,13 +1,13 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRight, Bug, CircleCheck, KeyRound, LogIn, MailCheck, MailX, RotateCw, UserPlus, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
+import { ArrowRight, Bug, CircleCheck, MailX, RotateCw, Database, FileText, FlaskConical, Lock, MessageSquareCode, ShieldCheck } from "lucide-react";
 import { api, needsVerification, type User, type VerificationNeeded } from "../api";
 import { keys, useHealth } from "../queries";
 import { markSignedIn } from "../session";
 import { emailTypoSuggestion } from "../lib/emailTypos";
 import { checkEmail, checkName, checkNewPassword, checkRequiredPassword, useValidation } from "../lib/validation";
-import { Logo } from "./brand";
+import { Logo, LogoMark } from "./brand";
 import ModeToggle from "./ModeToggle";
 import ThemePicker from "./ThemePicker";
 import { Button } from "./ui/button";
@@ -155,12 +155,11 @@ export default function AuthScreen() {
   }
 
   const heading = {
-    login: { icon: LogIn, title: "Welcome back", text: "Sign in to continue to your workspace." },
-    signup: { icon: UserPlus, title: "Create your account", text: "Set up your workspace in under a minute." },
-    forgot: { icon: KeyRound, title: "Reset your password", text: "Enter the email address on your account and we'll send you a secure reset link." },
-    verify: { icon: MailCheck, title: "Verify your email", text: `Enter the 6-digit code we sent to ${verifying?.email ?? "your email"}.` },
+    login: { title: "Welcome back", text: "Sign in to continue to your workspace." },
+    signup: { title: "Create your account", text: "Set up your workspace in under a minute." },
+    forgot: { title: "Reset your password", text: "Enter the email address on your account and we'll send you a secure reset link." },
+    verify: { title: "Verify your email", text: `Enter the 6-digit code we sent to ${verifying?.email ?? "your email"}.` },
   }[mode];
-  const HeadingIcon = heading.icon;
   const emailFix = emailTypoSuggestion(email); // "gmoul.com" -> "gmail.com": offered as a one-click fix
   const pending = mode === "forgot" ? forgot.isPending : mode === "verify" ? verify.isPending : submit.isPending;
 
@@ -211,9 +210,7 @@ export default function AuthScreen() {
             <div className="brand-gradient h-1 w-full" />
             <CardNotice {...notice} />
             <CardHeader className="items-center px-7 pb-2 pt-12 text-center">
-              <span className="brand-gradient mb-3 grid h-12 w-12 place-items-center rounded-2xl shadow-lg shadow-brand-600/40 ring-1 ring-inset ring-white/20">
-                <HeadingIcon className="h-5 w-5 text-white" />
-              </span>
+              <LogoMark className="mb-3 h-12 w-12" />
               <CardTitle className="text-2xl">{heading.title}</CardTitle>
               <CardDescription>{heading.text}</CardDescription>
             </CardHeader>
