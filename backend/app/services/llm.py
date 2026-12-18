@@ -494,6 +494,15 @@ def _gemini_client():
     )
 
 
+def _retry_in(e: Exception) -> float | None:
+    """Seconds from Gemini's "Please retry in 18h45m7.1s." / "retry in 8.01s"."""
+    m = re.search(r"retry in ((?:\d+(?:\.\d+)?[hms])+)", str(e))
+    if not m:
+        return None
+    units = {"h": 3600, "m": 60, "s": 1}
+    return sum(float(n) * units[u] for n, u in re.findall(r"(\d+(?:\.\d+)?)([hms])", m.group(1)))
+
+
 def _gemini_retry(fn, attempts: int = 6):
     from google.genai import errors
 
@@ -504,10 +513,10 @@ def _gemini_retry(fn, attempts: int = 6):
         except errors.APIError as e:
             if e.code not in (429, 500, 502, 503, 504) or i == attempts - 1:
                 raise
-            wait = delay
-            hint = re.search(r"retry in ([\d.]+)s", str(e))  # "Please retry in 8.01s."
-            if hint:
-                wait = max(wait, float(hint.group(1)) + 1)
+            hint = _retry_in(e)  # "Please retry in 8.01s." or "... in 18h45m7.1s."
+            if is_daily_limit(e) or (hint or 0) > 120:
+                raise   # a daily limit won't lift by waiting a few seconds: tell the user now
+            wait = max(delay, (hint or 0) + 1)
             log.warning("Gemini API error %s, retrying in %.0fs", e.code, wait)
             time.sleep(wait)
             delay = min(delay * 2, 60)
@@ -604,6 +613,7 @@ class GeminiChat(ChatModel):
 
 class GeminiEmbedder(Embedder):
     BATCH = 100
+    blocked_until = 0.0   # after a daily-limit error: no more calls until the limit resets
 
     def __init__(self):
         self.client = _gemini_client()
@@ -657,13 +667,20 @@ class GeminiEmbedder(Embedder):
         )
         vectors: list[list[float]] = []
         for batch in self._batches(texts):
+            if time.time() < GeminiEmbedder.blocked_until:
+                raise RuntimeError("Google's free limit per day for embeddings is used up")
             self._pace(sum(self._estimate_tokens(t) for t in batch))
-            res = _gemini_retry(
-                lambda: self.client.models.embed_content(
-                    model=self.model, contents=batch, config=config
-                ),
-                attempts=10,
-            )
+            try:
+                res = _gemini_retry(
+                    lambda: self.client.models.embed_content(
+                        model=self.model, contents=batch, config=config
+                    ),
+                    attempts=10,
+                )
+            except Exception as e:
+                if is_daily_limit(e):
+                    GeminiEmbedder.blocked_until = time.time() + min(_retry_in(e) or 3600, 86400)
+                raise
             # Truncated-dimension Gemini vectors are not unit length; normalise so L2
             # distance in the vector store ranks identically to cosine similarity.
             vectors.extend(normalize(list(e.values)) for e in res.embeddings)
@@ -734,7 +751,7 @@ class CompositeProvider(LLMProvider):
 
 def is_daily_limit(e: Exception) -> bool:
     text = str(e).lower()
-    return "per day" in text or "(tpd)" in text or "(rpd)" in text
+    return "per day" in text or "perday" in text or "(tpd)" in text or "(rpd)" in text
 
 
 def retry_after_seconds(e: Exception) -> float | None:

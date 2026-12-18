@@ -14,7 +14,7 @@ from rank_bm25 import BM25Okapi
 
 from app.config import settings
 from app.services.chunker import Chunk, chunk_file
-from app.services.llm import LLMProvider
+from app.services.llm import LLMProvider, is_daily_limit
 from app.services.ranking import Candidate, order
 from app.services.repo_store import RepoStore, detect_language
 
@@ -102,12 +102,29 @@ class IndexManager:
         )
 
         progress(20, "Loading embedding model (first run downloads it)")
-        provider.embed(["warm-up"], task="document")  # load it now, so the next message is accurate
+        keyword_only = False
+        try:
+            provider.embed(["warm-up"], task="document")  # load it now, so the next message is accurate
+        except Exception as e:
+            if not is_daily_limit(e):
+                raise
+            keyword_only = True
         progress(21, f"Embedding chunks (0/{len(chunks)})")
         batch = 32  # small batches: the counter keeps moving even when the CPU is busy
         for i in range(0, len(chunks), batch):
+            if keyword_only:
+                break
             part = chunks[i : i + batch]
-            vectors = provider.embed([c.embedding_text() for c in part], task="document")
+            try:
+                vectors = provider.embed([c.embedding_text() for c in part], task="document")
+            except Exception as e:
+                # The embedding service's free limit for today is used up. Keyword search (BM25)
+                # covers every chunk without it, so the project is still usable now.
+                if not is_daily_limit(e):
+                    raise
+                log.warning("Embedding limit per day reached: %s is searched by keywords only", repo_id)
+                keyword_only = True
+                break
             collection.add(
                 ids=[c.id for c in part],
                 embeddings=vectors,
@@ -130,6 +147,7 @@ class IndexManager:
             "file_count": len(files),
             "chunk_count": len(chunks),
             "languages": dict(languages.most_common()),
+            "keyword_only": keyword_only,
         }
 
     def update(

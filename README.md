@@ -259,6 +259,9 @@ build of the frontend, and a build of the Docker image that is started and check
 The live demo runs on Render's **free** plan (512 MB RAM, 0.1 CPU, no credit card). To fit it,
 code search uses Google's free **Gemini embeddings** (`EMBED_PROVIDER=gemini`) instead of running the
 embedding model on the server: measured at about 190 MB while importing a repository and answering.
+Gemini's free plan allows 1,000 embedding requests a day. When that is used up, an import still
+finishes in seconds with keyword search (BM25) only, and the project card says "keyword search only";
+importing it again the next day adds search by meaning.
 
 One-time setup:
 1. Sign up at https://render.com with GitHub, then **New > Web Service**, pick this repository.

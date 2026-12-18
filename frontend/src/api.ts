@@ -25,6 +25,8 @@ export interface Repo {
   languages: Record<string, number>;
   commit: string | null;
   allow_execution?: boolean;
+  /** Imported while the embedding service's daily limit was used up: searched by keywords only. */
+  keyword_only?: boolean;
   last_sync?: SyncSummary;
   test_env?: { status: "creating" | "ready" | "failed"; message: string; log?: string };
 }

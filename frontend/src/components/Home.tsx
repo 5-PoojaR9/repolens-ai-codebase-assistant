@@ -148,6 +148,12 @@ function RepoCard({ repo: r, onRetry, onDelete }: { repo: Repo; onRetry: () => v
           <LangDot lang={mainLanguage(r)} />
           <span>{r.file_count} files</span>
           <span>{r.chunk_count} chunks</span>
+          {r.keyword_only && (
+            <span className="pointer-events-auto text-amber-600 dark:text-amber-400"
+              title="The free daily limit for search by meaning was used up during the import. Keyword search works; delete and import it again tomorrow for search by meaning.">
+              keyword search only
+            </span>
+          )}
         </div>
       )}
       {busy && (
